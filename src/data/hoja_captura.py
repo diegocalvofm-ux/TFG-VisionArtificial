@@ -24,6 +24,8 @@ _ENTERO = re.compile(r"[0-9]+")
 _APROXIMADO = re.compile(r"~\s*([0-9]+)")
 _RANGO = re.compile(r"([0-9]+)\s*-\s*([0-9]+)")
 _PALABRA = re.compile(r"[a-z0-9]+")
+# Estado de envejecimiento ya normalizado: "envejecimiento 72 h", "72 h", "72h", "72 hora".
+_ENVEJECIMIENTO = re.compile(r"(?:envejecimiento )?([0-9]+) ?(?:h|hora)")
 
 
 def normalizar(texto) -> str:
@@ -56,16 +58,37 @@ def texto_celda(valor) -> str:
     return str(valor).strip()
 
 
-def traducir_estado(valor, alias: dict[str, str]) -> str | None:
+def codigo_envejecimiento(valor) -> str | None:
+    """Código ``"<N>h"`` de un estado de envejecimiento escrito de cualquier forma, o ``None``.
+
+    En lenguaje llano: reconoce "Envejecimiento 72 h", "72 h", "72h", "72H" o "72 horas" y
+    devuelve ``"72h"``. N tiene que ser un entero mayor que 0 y el código se escribe sin ceros
+    delante ("072 h" → ``"72h"``), que es como se llaman las fotos. Un número suelto ("72") no
+    vale: sin la "h" podría ser otro estado. Solo se aceptan textos, no números de Excel.
+    """
+    if not isinstance(valor, str):
+        return None
+    coincidencia = _ENVEJECIMIENTO.fullmatch(normalizar(valor))
+    if not coincidencia or int(coincidencia.group(1)) == 0:
+        return None
+    return f"{int(coincidencia.group(1))}h"
+
+
+def traducir_estado(valor, alias: dict[str, str], envejecimiento: bool = False) -> str | None:
     """Código del estado (``"5"``, ``"24h"``...) que corresponde al texto de una celda.
 
     ``alias`` es ``{texto normalizado: código}`` (lo construye ``validar_reglas`` a partir de
-    ``estados`` del YAML e incluye cada código tal cual). Devuelve ``None`` si la celda está vacía
-    o el texto no corresponde a ningún estado.
+    ``estados`` del YAML e incluye cada código tal cual). Con ``envejecimiento=True`` (el YAML
+    tiene la regla genérica de envejecimiento), un texto que no está en ``alias`` se prueba
+    además con ``codigo_envejecimiento``. Devuelve ``None`` si la celda está vacía o el texto no
+    corresponde a ningún estado.
     """
     if is_blank(valor):
         return None
-    return alias.get(normalizar(texto_celda(valor)))
+    codigo = alias.get(normalizar(texto_celda(valor)))
+    if codigo is None and envejecimiento:
+        codigo = codigo_envejecimiento(valor)
+    return codigo
 
 
 def leer_recuento(valor, palabras: dict[str, int]) -> int | None:

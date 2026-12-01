@@ -705,3 +705,252 @@ def test_sin_rutas_absolutas_en_las_salidas(ingesta_sintetica, fila_hoja, tmp_pa
     for texto in textos:
         for absoluta in (str(tmp_path), tmp_path.as_posix(), str(tmp_path).replace("\\", "\\\\")):
             assert absoluta not in texto
+
+
+# --- Tanda 1: estados de envejecimiento "<N>h" genéricos -----------------------------------
+
+TANDA1 = "propio_tanda1.yaml"
+CONFIG_TANDA1 = load_config(RAIZ_REPO / "configs" / "datasets" / TANDA1)
+REGLAS_TANDA1 = validar_reglas(CONFIG_TANDA1)
+ENVEJECIMIENTO = {
+    "corte": "estado_0", "recorte": "estado_0", "daño_fisico": "PHYSICAL_OK", "daño_bio": "BIO_OK",
+}  # fmt: skip
+
+
+def _piloto_generico() -> dict:
+    """``cambios`` que convierten el YAML del piloto a la forma genérica: sin 24h ni 48h
+    escritos a mano y con ``envejecimiento`` (los mismos valores que tenían)."""
+    config = copy.deepcopy(CONFIG_PILOTO)
+    for codigo in ("24h", "48h"):
+        del config["estados"][codigo]
+        for por_codigo in config["por_estado"].values():
+            del por_codigo[codigo]
+    return {
+        "estados": config["estados"],
+        "serie": {},
+        "por_estado": config["por_estado"],
+        "envejecimiento": dict(ENVEJECIMIENTO),
+    }
+
+
+def test_el_yaml_de_la_tanda1_es_valido():
+    assert REGLAS_TANDA1.fuente == "propio" and REGLAS_TANDA1.sesion == "tanda1"
+    assert REGLAS_TANDA1.dispositivo == REGLAS.dispositivo
+    assert REGLAS_TANDA1.conservacion == {
+        "LI-003": "nevera", "LI-004": "nevera", "LI-005": "ambiente",
+        "LB-003": "nevera", "LB-004": "nevera", "LB-005": "ambiente",
+    }  # fmt: skip
+    assert REGLAS_TANDA1.estados == tuple(map(str, range(9)))
+    assert REGLAS_TANDA1.envejecimiento == ENVEJECIMIENTO
+    assert {g: set(v) for g, v in REGLAS_TANDA1.visibilidad.items()} == MATRIZ
+    assert REGLAS.envejecimiento is None  # el piloto sigue con 24h y 48h escritos a mano
+
+
+def _con_estado_24h(config):
+    """Añade 24h escrito a mano a un YAML que ya tiene ``envejecimiento``."""
+    config["estados"]["24h"] = ["24 h"]
+    config["serie"] = {"24h": 24}
+    for grupo, por_codigo in config["por_estado"].items():
+        por_codigo["24h"] = config["envejecimiento"][grupo]
+
+
+@pytest.mark.parametrize(
+    "cambio, mensaje",
+    [
+        (_quitar(("envejecimiento",), "daño_bio"), "envejecimiento.*daño_bio"),
+        (_poner(("envejecimiento",), "color", "COLOR_FRESH_OK"), "envejecimiento.*color"),
+        (_poner(("envejecimiento",), "daño_bio", "estado_0"), "estado_0"),
+        (_poner(("envejecimiento",), "daño_bio", "ROT"), "ROT"),
+        (_poner((), "envejecimiento", ["BIO_OK"]), "envejecimiento"),
+        (_con_estado_24h, "24h"),  # escrito a mano y también genérico: ambiguo
+    ],
+)
+def test_envejecimiento_no_valido_da_error_que_lo_explica(cambio, mensaje):
+    config = copy.deepcopy(CONFIG_TANDA1)
+    cambio(config)
+    with pytest.raises(ValueError, match=mensaje):
+        validar_reglas(config)
+
+
+def test_nombres_de_envejecimiento_con_cualquier_n(tmp_path, jpg_sintetico):
+    for nombre in ("LI-005_72h_C.jpg", "LB-005_96h_B.jpg", "LI-005_100h_G.jpeg", "LI-003_8_F.jpg"):
+        jpg_sintetico(tmp_path / nombre)
+
+    fotos, errores = leer_fotos(tmp_path, REGLAS_TANDA1)
+
+    assert errores == []
+    assert [(f.lechuga, f.estado, f.letra) for f in fotos] == [
+        ("LB-005", "96h", "B"), ("LI-003", "8", "F"), ("LI-005", "100h", "G"),
+        ("LI-005", "72h", "C"),
+    ]  # fmt: skip
+
+
+def test_nombres_de_envejecimiento_no_validos(tmp_path, jpg_sintetico):
+    malos = ["LI-005_072h_C.jpg", "LI-005_0h_C.jpg", "LI-005_72_C.jpg", "LI-005_48H_C.jpg",
+             "LI-005_h_C.jpg", "LI-005_9_C.jpg"]  # fmt: skip
+    for nombre in malos:
+        jpg_sintetico(tmp_path / nombre)
+
+    fotos, errores = leer_fotos(tmp_path, REGLAS_TANDA1)
+
+    assert fotos == [] and len(errores) == 1
+    assert all(nombre in errores[0] for nombre in malos)
+    assert "<N>h" in errores[0]
+
+
+def test_subcarpetas_con_guion_bajo_se_ignoran_y_las_demas_dan_error(tmp_path, jpg_sintetico):
+    jpg_sintetico(tmp_path / "LI-003_0_C.jpg")
+    jpg_sintetico(tmp_path / "_revision" / "01_LI-003_0.jpg")
+    (tmp_path / "otra").mkdir()
+
+    fotos, errores = leer_fotos(tmp_path, REGLAS_TANDA1)
+
+    assert [f.nombre for f in fotos] == ["LI-003_0_C.jpg"]
+    assert len(errores) == 1 and "otra/" in errores[0] and "_revision" not in errores[0]
+
+
+@pytest.mark.parametrize("estado", ["24h", "72h", "96h", "100h"])
+@pytest.mark.parametrize(
+    "lechuga, corte, recorte",
+    [("LI-005", "CUT_OK", "TRIM_OK"), ("LB-005", "ROOT_REMAINS", "UNDER_TRIMMED")],
+)
+def test_envejecimiento_hereda_corte_y_recorte_del_estado_0(estado, lechuga, corte, recorte):
+    fila = _fila(lechuga=lechuga, estado=estado, danadas=3, amarillas=5)
+    etiquetas, _ = etiquetas_de_estado(fila, REGLAS_TANDA1)
+    assert etiquetas == {
+        "corte": corte, "recorte": recorte, "hojas_ext": "OUTER_DAMAGE_LIGHT",
+        "color": "YELLOW_BROWN_MAJOR", "daño_fisico": "PHYSICAL_OK", "daño_bio": "BIO_OK",
+    }  # fmt: skip
+
+
+def test_ingesta_de_envejecimiento_desde_la_hoja(ingesta_sintetica, fila_hoja, tmp_path):
+    estados = ("0", "72h", "96h", "100h")
+    ruta = ingesta_sintetica(
+        [nombre for estado in estados for nombre in _cuatro("LI-005", estado)],
+        [
+            fila_hoja("LI-005", "Tal como viene"),
+            fila_hoja("LI-005", "100 horas"),  # desordenadas a propósito
+            fila_hoja("LI-005", "Envejecimiento 72 h", amarillas=3),
+            fila_hoja("LI-005", "96h"),
+        ],
+        base=TANDA1,
+    )
+
+    informe = _ingerir(ruta, tmp_path)
+
+    assert [t["estado"] for t in informe["fotos_por_lechuga_estado"]] == list(estados)
+    df = _metadata(tmp_path)
+    assert validate_metadata(df) == []
+    df = df.set_index("image_id")
+    fila = df.loc["LI-005_72h_C"]
+    assert (fila["estado_seq"], fila["horas_desde_corte"]) == ("0", "72")
+    assert fila["etiqueta_original"] == "Envejecimiento 72 h"
+    assert (fila["sesion"], fila["conservacion"]) == ("tanda1", "ambiente")
+    assert fila["color"] == "YELLOW_BROWN_LIGHT"
+    assert df.loc["LI-005_100h_B", "horas_desde_corte"] == "100"
+    assert df.loc["LI-005_96h_B", "corte"] == "CUT_OK"
+    inicial = df.loc["LI-005_0_C"]
+    assert (inicial["estado_seq"], inicial["horas_desde_corte"]) == ("0", "")
+
+
+def test_el_piloto_da_lo_mismo_con_envejecimiento_generico(ingesta_sintetica, fila_hoja, tmp_path):
+    """La forma genérica equivale a 24h y 48h escritos a mano: mismo metadata.csv e informe."""
+    fotos = [*_cuatro("LI-002", "0"), *_cuatro("LI-002", "24h"), *_cuatro("LB-001", "48h")]
+    filas = [
+        fila_hoja("LI-002", "Tal como viene"),
+        fila_hoja("LI-002", "Envejecimiento 24 h", amarillas="1-2", notas="algo blandas"),
+        fila_hoja("LB-001", "48 horas", danadas=4, se_ve="No"),
+    ]
+    explicito = ingesta_sintetica(fotos, filas, subcarpeta="explicito")
+    generico = ingesta_sintetica(fotos, filas, subcarpeta="generico", cambios=_piloto_generico())
+
+    informe_explicito = _ingerir(explicito, tmp_path)
+    antes = (tmp_path / "data" / "metadata.csv").read_bytes()
+    informe_generico = _ingerir(generico, tmp_path)  # misma sesión: sustituye sus filas
+
+    assert (tmp_path / "data" / "metadata.csv").read_bytes() == antes
+    for clave in ("config", "salida"):
+        del informe_explicito[clave], informe_generico[clave]
+    assert informe_generico == informe_explicito
+
+
+def test_excepciones_ganan_sobre_el_envejecimiento(ingesta_sintetica, fila_hoja, tmp_path):
+    csv = (
+        "lechuga,estado,grupo,etiqueta\n"
+        "LI-005,96h,daño_bio,ROT_DECAY\n"
+        "LI-005,Envejecimiento 96 h,color,WILTING\n"
+    )
+    ruta = ingesta_sintetica(
+        [*_cuatro("LI-005", "0"), *_cuatro("LI-005", "96h")],
+        [fila_hoja("LI-005", "0"), fila_hoja("LI-005", "Envejecimiento 96 h")],
+        excepciones=csv,
+        base=TANDA1,
+    )
+
+    informe = _ingerir(ruta, tmp_path)
+
+    assert informe["excepciones"] == 2
+    df = _metadata(tmp_path).set_index("image_id")
+    envejecidas = [f"LI-005_96h_{v}" for v in VISTAS]
+    assert set(df.loc[envejecidas, "daño_bio"]) == {"ROT_DECAY"}
+    assert set(df.loc[envejecidas, "color"]) == {"WILTING"}
+    assert df.loc["LI-005_96h_B", "corte"] == "CUT_OK"  # el resto sigue la regla
+    assert df.loc["LI-005_96h_C", "daño_fisico"] == "PHYSICAL_OK"
+    assert set(df.loc[[f"LI-005_0_{v}" for v in VISTAS], "daño_bio"]) == {"BIO_OK"}
+    for _, fila in df.iterrows():
+        assert fila["salida_global"] == aggregate({g: fila[g] for g in GROUPS}, TABLA).level
+
+
+def test_csv_de_excepciones_que_no_existe_avisa_y_sigue(ingesta_sintetica, fila_hoja, tmp_path):
+    ruta = ingesta_sintetica(
+        _cuatro("LI-005", "0"),
+        [fila_hoja("LI-005", "0")],
+        base=TANDA1,
+        cambios={"excepciones": "raw/excepciones_tanda1.csv"},
+    )
+
+    informe = _ingerir(ruta, tmp_path)
+
+    assert informe["excepciones"] == 0
+    assert any("raw/excepciones_tanda1.csv" in aviso for aviso in informe["avisos"])
+    assert len(_metadata(tmp_path)) == 4
+
+
+def test_subcarpeta_revision_se_ignora_con_aviso(
+    ingesta_sintetica, fila_hoja, jpg_sintetico, tmp_path
+):
+    ruta = ingesta_sintetica(_cuatro("LI-003", "0"), [fila_hoja("LI-003", "0")], base=TANDA1)
+    jpg_sintetico(tmp_path / "raw" / "fotos" / "_revision" / "01_LI-003_0.jpg")
+
+    informe = _ingerir(ruta, tmp_path)
+
+    assert informe["fotos"] == 4
+    assert any("_revision" in aviso for aviso in informe["avisos"])
+
+
+def test_dos_sesiones_conviven_en_metadata(ingesta_sintetica, fila_hoja, tmp_path):
+    piloto = ingesta_sintetica(
+        _cuatro("LI-001", "0"), [fila_hoja("LI-001", "0")], subcarpeta="piloto"
+    )
+    tanda1 = ingesta_sintetica(
+        [*_cuatro("LI-005", "0"), *_cuatro("LI-005", "72h")],
+        [fila_hoja("LI-005", "0"), fila_hoja("LI-005", "72 h")],
+        base=TANDA1,
+        subcarpeta="tanda1",
+    )
+
+    _ingerir(piloto, tmp_path)
+    informe = _ingerir(tanda1, tmp_path)
+
+    df = _metadata(tmp_path)
+    assert list(df["sesion"]) == ["piloto"] * 4 + ["tanda1"] * 8
+    assert not any("otra sesión" in aviso for aviso in informe["avisos"])
+    filas_piloto = df[df["sesion"] == "piloto"]
+
+    _ingerir(tanda1, tmp_path)  # reingerir la tanda 1 solo sustituye sus filas
+
+    despues = _metadata(tmp_path)
+    assert len(despues) == 12
+    pd.testing.assert_frame_equal(despues[despues["sesion"] == "piloto"], filas_piloto)
+    assert (tmp_path / "processed" / "piloto" / "LI-001_0_C.jpg").exists()
+    assert (tmp_path / "processed" / "tanda1" / "LI-005_72h_C.jpg").exists()
