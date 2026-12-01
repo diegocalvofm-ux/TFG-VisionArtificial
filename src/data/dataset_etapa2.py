@@ -7,7 +7,9 @@ Qué hace, en lenguaje llano, en este orden:
 2. Junta los *candidatos* (recortes posibles, todavía sin píxeles) de cada fuente:
 
    - **propio**: una foto ya ingerida (``data/processed/propio_piloto``) por cada fila de
-     ``metadata.csv`` de esa fuente y sesión. Las seis etiquetas se copian de la fila.
+     ``metadata.csv`` de esa fuente y sesión (o de varias sesiones, con ``sesiones``). Las seis
+     etiquetas se copian de la fila. Van a ``train`` o, con ``particion: cv`` (v2), a ``cv``:
+     sin partición fija, porque la decide la validación cruzada por lechuga.
    - **coco** (YSSP, PHS): una caja por candidato. Su clase se traduce a una etiqueta de un grupo
      (``daño_bio``) y los otros cinco grupos quedan en ``NO_VISIBLE``. Las cajas de *fase* (PHS)
      no son etiqueta: sirven para excluir imágenes (plántulas). Las cajas raras (degeneradas,
@@ -23,7 +25,9 @@ Qué hace, en lenguaje llano, en este orden:
    margen, se corta en los bordes, se lleva a 512 px de lado mayor y se guarda en JPEG.
 5. Busca duplicados con dHash (también girados y en espejo, si se pide). Si un grupo de
    duplicados cruza particiones o fuentes, se queda solo la copia de la partición de más
-   prioridad (test > valid > train) y, a igualdad, la de la fuente que va antes en el YAML.
+   prioridad (test > valid > train) y, a igualdad, la de la fuente que va antes en el YAML. Una
+   foto propia en ``cv`` nunca se quita: se quitan sus copias públicas (y se informan), y dos
+   propias de lechugas distintas duplicadas son un error (caerían en pliegues distintos).
 6. Escribe ``recortes.csv`` (validado con las etiquetas de ``schema.py``) e ``informe.json``.
 
 Todo se escribe en ``<salida>.parcial`` y solo al final sustituye a la salida anterior: un fallo
@@ -76,6 +80,9 @@ from src.train.config import _booleano, _entero, _texto
 
 # Particiones del dataset, con los nombres de Roboflow (las carpetas del ZIP).
 PARTICIONES = CARPETAS
+# Partición de las fotos propias sin partición fija (v2): la decide --cv-lechuga en cada pliegue.
+PARTICION_CV = "cv"
+PARTICIONES_PROPIAS = ("train", PARTICION_CV)
 TIPOS = ("propio", "coco")
 FASES = ("incluir", "excluir")
 # De dónde sale la caja de cada recorte.
@@ -118,7 +125,9 @@ _PASO_PROGRESO = 500  # cada cuántas imágenes se avisa del progreso
 _CLAVES_RAIZ = ("salida", "semilla", "recorte", "duplicados", "fuentes")
 _CLAVES_RECORTE = ("margen", "lado_px", "calidad_jpeg", "min_lado_px")
 _CLAVES_DUPLICADOS = ("umbral_hamming", "giros_y_espejos", "prioridad_particiones")
-_CLAVES_PROPIO = ("tipo", "imagenes", "metadata", "sesion", "detector", "control_lado_px")
+_CLAVES_PROPIO = ("tipo", "imagenes", "metadata", "sesion", "sesiones", "detector",
+                  "control_lado_px", "particion")  # fmt: skip
+_OBLIGATORIAS_PROPIO = ("tipo", "metadata", "detector", "control_lado_px")
 _CLAVES_DETECTOR = ("pesos", "umbral", "dispositivo")
 _CLAVES_COCO = ("tipo", "grupo", "clases", "fases", "una_caja_de_estado", "tope_bio_ok", "reparto")
 _OBLIGATORIAS_COCO = ("tipo", "grupo", "clases")
@@ -154,17 +163,35 @@ class Detector:
 
 
 @dataclass(frozen=True)
+class SesionPropia:
+    """Una sesión de fotos propias y la carpeta donde están ya ingeridas."""
+
+    sesion: str
+    carpeta: Path
+    carpeta_rel: str
+
+
+@dataclass(frozen=True)
 class FuentePropia:
-    """Fotos propias ya ingeridas, con sus filas en metadata.csv."""
+    """Fotos propias ya ingeridas, con sus filas en metadata.csv.
+
+    ``sesiones`` sale de ``sesiones`` del YAML (v2) o de ``imagenes`` + ``sesion`` (v1, una sola).
+    ``particion`` es ``train`` (v1) o ``cv`` (v2: sin partición fija).
+    """
 
     nombre: str
-    imagenes: Path
-    imagenes_rel: str
+    sesiones: tuple[SesionPropia, ...]
     metadata: Path
     metadata_rel: str
-    sesion: str
     detector: Detector
     control_lado_px: int
+    particion: str = "train"
+
+    def ruta_foto(self, ruta: str) -> Path:
+        """La foto de un candidato; ``ruta`` es ``<sesion>/<archivo>`` (``candidatos_propio``)."""
+        sesion, nombre = ruta.split("/", 1)
+        carpetas = {s.sesion: s.carpeta for s in self.sesiones}
+        return carpetas[sesion] / nombre
 
 
 @dataclass(frozen=True)
@@ -254,29 +281,61 @@ def _reparto(valor, clave: str) -> Reparto:
     return Reparto(grupo_regex=regex, fracciones=tuple(float(f) for f in fracciones))
 
 
+def _sesiones_propias(bloque: dict, prefijo: str, raiz: Path) -> tuple[SesionPropia, ...]:
+    """Las sesiones de la fuente: ``sesiones`` (v2) o ``imagenes`` + ``sesion`` (v1).
+
+    En lenguaje llano: la forma v1 (una carpeta y una sesión) sigue valiendo; la v2 es un bloque
+    ``{sesión: carpeta}``. Mezclar las dos sería ambiguo (¿cuál manda?), así que es un error.
+    """
+    v1 = [c for c in ("imagenes", "sesion") if c in bloque]
+    if "sesiones" in bloque:
+        if v1:
+            raise ValueError(f"{prefijo}: usa 'sesiones' o 'imagenes' + 'sesion', no las dos "
+                             f"formas a la vez (sobra {', '.join(v1)})")  # fmt: skip
+        crudas = _bloque(bloque["sesiones"], f"{prefijo}.sesiones")
+        if not crudas:
+            raise ValueError(f"{prefijo}.sesiones: hace falta al menos una sesión")
+        pares = [(_texto(s, f"{prefijo}.sesiones"), c) for s, c in crudas.items()]
+    elif len(v1) == 2:
+        pares = [(_texto(bloque["sesion"], f"{prefijo}.sesion"), bloque["imagenes"])]
+    else:
+        raise ValueError(f"{prefijo}: faltan las sesiones: pon 'sesiones' (sesión: carpeta) o "
+                         "'imagenes' y 'sesion'")  # fmt: skip
+    sesiones = []
+    for sesion, carpeta in pares:
+        relativa = _ruta_relativa(carpeta, f"{prefijo}.sesiones.{sesion}")
+        sesiones.append(SesionPropia(sesion=sesion, carpeta=raiz / relativa, carpeta_rel=relativa))
+    return tuple(sesiones)
+
+
 def _cargar_propia(nombre: str, bloque: dict, raiz: Path) -> FuentePropia:
     prefijo = f"fuentes.{nombre}"
-    _comprobar_claves(bloque, _CLAVES_PROPIO, prefijo)
-    imagenes = _ruta_relativa(bloque["imagenes"], f"{prefijo}.imagenes")
+    _comprobar_claves(bloque, _CLAVES_PROPIO, prefijo, _OBLIGATORIAS_PROPIO)
+    sesiones = _sesiones_propias(bloque, prefijo, raiz)
     metadata = _ruta_relativa(bloque["metadata"], f"{prefijo}.metadata")
     detector = _bloque(bloque["detector"], f"{prefijo}.detector")
     _comprobar_claves(detector, _CLAVES_DETECTOR, f"{prefijo}.detector")
+    particion = bloque.get("particion", "train")
+    if particion not in PARTICIONES_PROPIAS:
+        raise ValueError(f"{prefijo}.particion: debe ser {' o '.join(PARTICIONES_PROPIAS)} "
+                         f"(llegó {particion!r})")  # fmt: skip
     fuente = FuentePropia(
         nombre=nombre,
-        imagenes=raiz / imagenes,
-        imagenes_rel=imagenes,
+        sesiones=sesiones,
         metadata=raiz / metadata,
         metadata_rel=metadata,
-        sesion=_texto(bloque["sesion"], f"{prefijo}.sesion"),
         detector=Detector(
             pesos=_ruta_relativa(detector["pesos"], f"{prefijo}.detector.pesos"),
             umbral=float(_numero(detector["umbral"], f"{prefijo}.detector.umbral", 0, 1)),
             dispositivo=_opcion_dispositivo(detector["dispositivo"], prefijo),
         ),
         control_lado_px=_entero(bloque["control_lado_px"], f"{prefijo}.control_lado_px", 1),
+        particion=particion,
     )
-    if not fuente.imagenes.is_dir():
-        raise FileNotFoundError(f"Fuente '{nombre}': no existe la carpeta de fotos {imagenes}")
+    for sesion in fuente.sesiones:
+        if not sesion.carpeta.is_dir():
+            raise FileNotFoundError(f"Fuente '{nombre}': no existe la carpeta de fotos "
+                                    f"{sesion.carpeta_rel}")  # fmt: skip
     if not fuente.metadata.is_file():
         raise FileNotFoundError(f"Fuente '{nombre}': no existe {metadata}")
     return fuente
@@ -585,10 +644,12 @@ def candidatos_coco(fuente: FuenteCoco, min_lado_px: float) -> Lectura:
 def candidatos_propio(fuente: FuentePropia) -> Lectura:
     """Candidatos de las fotos propias: uno por foto, con las etiquetas de metadata.csv.
 
-    En lenguaje llano: las filas de ``metadata.csv`` de esta fuente y sesión tienen que casar una
-    a una con los jpg de la carpeta (por ``image_id`` = nombre sin extensión). Una foto sin fila o
-    una fila sin foto es un error; se juntan todos en un único mensaje. La caja aún no se sabe:
-    la pone RF-DETR al recortar. Todas van a train.
+    En lenguaje llano: en cada sesión, las filas de ``metadata.csv`` de esta fuente y esa sesión
+    tienen que casar una a una con los jpg de su carpeta (por ``image_id`` = nombre sin
+    extensión). Una foto sin fila, una fila sin foto o un ``image_id`` que sale en dos sesiones es
+    un error; se juntan todos en un único mensaje. La caja aún no se sabe: la pone RF-DETR al
+    recortar. Todas van a la partición de la fuente (``train`` o ``cv``). Los ``recorte_id`` se
+    numeran por ``image_id`` ordenado, sin importar la sesión.
     """
     metadata = leer_metadata(fuente.metadata)
     if metadata is None:
@@ -597,33 +658,46 @@ def candidatos_propio(fuente: FuentePropia) -> Lectura:
     if faltan:
         raise ValueError(f"Fuente '{fuente.nombre}': a {fuente.metadata_rel} le faltan las "
                          f"columnas {', '.join(faltan)}")  # fmt: skip
-    filas = metadata[(metadata["fuente"] == fuente.nombre) & (metadata["sesion"] == fuente.sesion)]
 
     errores = []
     por_id: dict[str, dict] = {}
-    for fila in filas.to_dict("records"):
-        if fila["image_id"] in por_id:
-            errores.append(f"image_id '{fila['image_id']}' repetido en {fuente.metadata_rel}")
-        por_id[fila["image_id"]] = fila
-    fotos: dict[str, str] = {}
-    for ruta in sorted(fuente.imagenes.iterdir(), key=lambda p: p.name):
-        if not ruta.is_file() or ruta.suffix.lower() not in _EXTENSIONES_PROPIAS:
-            continue
-        if ruta.stem in fotos:
-            errores.append(f"dos fotos con el mismo image_id: {fotos[ruta.stem]} y {ruta.name}")
-        fotos[ruta.stem] = ruta.name
+    fotos: dict[str, str] = {}  # image_id -> "<sesion>/<archivo>"
+    for sesion in fuente.sesiones:
+        filas = metadata[(metadata["fuente"] == fuente.nombre)
+                         & (metadata["sesion"] == sesion.sesion)]  # fmt: skip
+        filas_sesion: dict[str, dict] = {}
+        for fila in filas.to_dict("records"):
+            if fila["image_id"] in filas_sesion:
+                errores.append(f"image_id '{fila['image_id']}' repetido en {fuente.metadata_rel}")
+            filas_sesion[fila["image_id"]] = fila
+        fotos_sesion: dict[str, str] = {}
+        for ruta in sorted(sesion.carpeta.iterdir(), key=lambda p: p.name):
+            if not ruta.is_file() or ruta.suffix.lower() not in _EXTENSIONES_PROPIAS:
+                continue
+            if ruta.stem in fotos_sesion:
+                errores.append(f"dos fotos con el mismo image_id: {fotos_sesion[ruta.stem]} y "
+                               f"{ruta.name}")  # fmt: skip
+            fotos_sesion[ruta.stem] = ruta.name
 
-    donde = f"(fuente {fuente.nombre}, sesión {fuente.sesion})"
-    sin_fila = sorted(set(fotos) - set(por_id))
-    sin_foto = sorted(set(por_id) - set(fotos))
-    if sin_fila:
-        errores.append(f"{len(sin_fila)} foto(s) de {fuente.imagenes_rel} sin fila en "
-                       f"{fuente.metadata_rel} {donde}: {', '.join(sin_fila)}")  # fmt: skip
-    if sin_foto:
-        errores.append(f"{len(sin_foto)} fila(s) de {fuente.metadata_rel} {donde} sin foto en "
-                       f"{fuente.imagenes_rel}: {', '.join(sin_foto)}")  # fmt: skip
-    if not fotos and not errores:
-        errores.append(f"no hay fotos en {fuente.imagenes_rel}")
+        donde = f"(fuente {fuente.nombre}, sesión {sesion.sesion})"
+        sin_fila = sorted(set(fotos_sesion) - set(filas_sesion))
+        sin_foto = sorted(set(filas_sesion) - set(fotos_sesion))
+        if sin_fila:
+            errores.append(f"{len(sin_fila)} foto(s) de {sesion.carpeta_rel} sin fila en "
+                           f"{fuente.metadata_rel} {donde}: {', '.join(sin_fila)}")  # fmt: skip
+        if sin_foto:
+            errores.append(f"{len(sin_foto)} fila(s) de {fuente.metadata_rel} {donde} sin foto "
+                           f"en {sesion.carpeta_rel}: {', '.join(sin_foto)}")  # fmt: skip
+        if not fotos_sesion and not sin_foto:
+            errores.append(f"no hay fotos en {sesion.carpeta_rel}")
+        repetidos = sorted(set(fotos_sesion) & set(fotos))
+        if repetidos:
+            errores.append(f"image_id en dos sesiones (otra y {sesion.sesion}): "
+                           f"{', '.join(repetidos)}")  # fmt: skip
+        for image_id, nombre in fotos_sesion.items():
+            fotos.setdefault(image_id, f"{sesion.sesion}/{nombre}")
+        for image_id, fila in filas_sesion.items():
+            por_id.setdefault(image_id, fila)
     if errores:
         detalle = "\n  - ".join(errores)
         raise ValueError(f"Fuente '{fuente.nombre}': {len(errores)} error(es):\n  - {detalle}")
@@ -636,11 +710,11 @@ def candidatos_propio(fuente: FuentePropia) -> Lectura:
                 recorte_id=f"{fuente.nombre}_{numero:06d}",
                 fuente=fuente.nombre,
                 licencia=fila["licencia"],
-                imagen_origen=fotos[image_id],
+                imagen_origen=Path(fotos[image_id]).name,
                 ruta=fotos[image_id],
                 lechuga_id=fila["lechuga_id"],
                 vista=fila["vista"],
-                particion="train",
+                particion=fuente.particion,
                 etiquetas={grupo: fila[grupo] for grupo in GROUPS},
                 etiqueta_original=fila["etiqueta_original"],
                 origen_caja="",
@@ -902,7 +976,7 @@ def materializar(
                     zips[nombre] = pila.enter_context(zipfile.ZipFile(fuente.zip))
                 imagen = decodificar_imagen(zips[nombre].read(ruta), ruta)
             else:
-                imagen = leer_imagen(fuente.imagenes / ruta)
+                imagen = leer_imagen(fuente.ruta_foto(ruta))
                 _detectar(grupo[0], imagen, fuente, predictores[nombre], config.recorte.margen,
                           carpeta / "control", resumen_propio[nombre], avisos)  # fmt: skip
             alto, ancho = imagen.shape[:2]
@@ -944,6 +1018,12 @@ def resolver_duplicados(
     una celda, se queda entera la celda con más prioridad (primero la partición según
     ``prioridad_particiones``; a igualdad, la fuente que va antes en el YAML) y se quitan los
     recortes de las demás. Los grupos dentro de una sola celda no se tocan: solo se informan.
+
+    Fotos propias sin partición fija (``cv``, v2): su partición cambia en cada pliegue, así que
+    la prioridad no sirve. Una propia ``cv`` nunca se quita; si el grupo tiene además recortes
+    de otras particiones (públicos), se quitan esos y se apuntan en ``propias_con_publicas``. Si
+    el grupo junta propias ``cv`` de lechugas distintas, es un error (``ValueError``): podrían
+    caer en pliegues distintos y una lechuga "vista" se colaría en la prueba de otra.
     """
     pares = pares_cercanos([c.huellas for c in recortes], parametros.umbral_hamming)
     grupos = agrupar(len(recortes), pares)
@@ -957,9 +1037,27 @@ def resolver_duplicados(
         return parametros.prioridad_particiones.index(particion), orden_fuentes.index(fuente)
 
     quitar: set[str] = set()
-    cruzan, dentro = [], []
+    cruzan, dentro, con_publicas, entre_lechugas = [], [], [], []
     for n, grupo in enumerate(grupos):
         miembros = [recortes[i] for i in grupo]
+        propias = [c for c in miembros if c.particion == PARTICION_CV]
+        if propias:
+            lechugas = sorted({c.lechuga_id for c in propias})
+            if len(lechugas) > 1:
+                entre_lechugas.append(f"{', '.join(c.recorte_id for c in propias)} (lechugas "
+                                      f"{', '.join(lechugas)})")  # fmt: skip
+                continue
+            otras = [c for c in miembros if c.particion != PARTICION_CV]
+            if otras:
+                quitar.update(c.recorte_id for c in otras)
+                con_publicas.append({
+                    "propias": [c.recorte_id for c in propias],
+                    "distancia_max": distancia_max[n],
+                    "quitados": [{"recorte_id": c.recorte_id, "fuente": c.fuente,
+                                  "particion": c.particion, "imagen_origen": c.imagen_origen}
+                                 for c in otras],
+                })  # fmt: skip
+                continue
         celdas = {(c.fuente, c.particion) for c in miembros}
         if len(celdas) == 1:
             fuente, particion = next(iter(celdas))
@@ -978,6 +1076,11 @@ def resolver_duplicados(
                             "se_quita": se_quita})  # fmt: skip
         cruzan.append({"se_queda": {"fuente": queda[0], "particion": queda[1]},
                        "distancia_max": distancia_max[n], "recortes": detalle})  # fmt: skip
+    if entre_lechugas:
+        raise ValueError(
+            "Duplicados entre fotos propias de lechugas distintas (caerían en pliegues distintos "
+            "de la validación cruzada); revisa esas fotos:\n  - " + "\n  - ".join(entre_lechugas)
+        )
     resumen = {
         "umbral_hamming": parametros.umbral_hamming,
         "giros_y_espejos": parametros.giros_y_espejos,
@@ -985,6 +1088,7 @@ def resolver_duplicados(
         "grupos_que_cruzan": len(cruzan),
         "recortes_quitados": len(quitar),
         "grupos": cruzan,
+        "propias_con_publicas": con_publicas,
         "dentro_de_una_celda": {
             "grupos": len(dentro),
             "recortes": sum(len(g["recortes"]) for g in dentro),
@@ -992,6 +1096,17 @@ def resolver_duplicados(
         },
     }
     return quitar, resumen
+
+
+def avisos_duplicados(resumen: dict) -> list[str]:
+    """Aviso si se quitaron recortes públicos por ser copia de una foto propia ``cv``."""
+    grupos = resumen.get("propias_con_publicas") or []
+    if not grupos:
+        return []
+    quitados = sum(len(g["quitados"]) for g in grupos)
+    return [f"{quitados} recorte(s) público(s) quitados por ser copia de una foto propia sin "
+            f"partición fija ({len(grupos)} grupo(s)): ver duplicados.propias_con_publicas en "
+            "informe.json"]  # fmt: skip
 
 
 # --- recortes.csv --------------------------------------------------------------------------
@@ -1040,7 +1155,8 @@ def validar_recortes(df: pd.DataFrame) -> list[str]:
     En lenguaje llano: las columnas son exactamente las de ``COLUMNAS``; ``recorte_id`` es único y
     tiene la forma ``<fuente>_<nnnnnn>``; fuente, licencia, imagen de origen y lechuga no van
     vacías; la imagen de origen es solo un nombre de archivo (sin carpetas ni rutas); la partición
-    es train, valid o test; la vista va vacía o es una de ``VISTAS``; cada grupo tiene una
+    es train, valid, test o cv (propias sin partición fija); la vista va vacía o es una de
+    ``VISTAS``; cada grupo tiene una
     etiqueta suya o ``NO_VISIBLE``; ``salida_global`` es uno de ``GLOBAL_LEVELS``; la caja tiene
     números con ancho y alto positivos y ``dhash`` 16 cifras hexadecimales.
     """
@@ -1063,9 +1179,9 @@ def validar_recortes(df: pd.DataFrame) -> list[str]:
         if "/" in origen or "\\" in origen or contiene_ruta_absoluta(origen):
             errores.append(f"{quien}: imagen_origen '{origen}' debe ser un nombre de archivo, "
                            "sin carpetas")  # fmt: skip
-        if fila["particion"] not in PARTICIONES:
+        if fila["particion"] not in (*PARTICIONES, PARTICION_CV):
             errores.append(f"{quien}: particion '{fila['particion']}' no válida "
-                           f"(válidas: {', '.join(PARTICIONES)})")  # fmt: skip
+                           f"(válidas: {', '.join((*PARTICIONES, PARTICION_CV))})")  # fmt: skip
         if not is_blank(fila["vista"]) and fila["vista"] not in VISTAS:
             errores.append(f"{quien}: vista '{fila['vista']}' no válida "
                            f"(válidas: {', '.join(VISTAS)} o vacía)")  # fmt: skip
@@ -1090,12 +1206,21 @@ def validar_recortes(df: pd.DataFrame) -> list[str]:
 # --- Informe -------------------------------------------------------------------------------
 
 
-def _distribucion(recortes: list[Candidato], orden_fuentes: list[str]) -> dict:
+def _particiones_informe(config: "ConfigEtapa2") -> tuple[str, ...]:
+    """Las particiones que cuenta el informe: train, valid, test y, si hay propias sin
+    partición fija, también cv (así el informe de v1 no cambia)."""
+    hay_cv = any(isinstance(f, FuentePropia) and f.particion == PARTICION_CV
+                 for f in config.fuentes)  # fmt: skip
+    return (*PARTICIONES, PARTICION_CV) if hay_cv else PARTICIONES
+
+
+def _distribucion(recortes: list[Candidato], orden_fuentes: list[str],
+                  particiones: tuple[str, ...] = PARTICIONES) -> dict:  # fmt: skip
     """Recortes por fuente y partición, con cuántos hay de cada etiqueta de cada grupo."""
     resultado = {}
     for nombre in orden_fuentes:
         por_particion = {}
-        for particion in PARTICIONES:
+        for particion in particiones:
             de_aqui = [c for c in recortes if c.fuente == nombre and c.particion == particion]
             etiquetas = {g: dict.fromkeys((*GROUPS[g], NO_VISIBLE), 0) for g in GROUPS}
             for c in de_aqui:
@@ -1123,6 +1248,7 @@ def construir_informe(
     detecciones ni duplicados, que necesitan los píxeles.
     """
     orden = [f.nombre for f in config.fuentes]
+    particiones = _particiones_informe(config)
     if propio is None:
         propio = {f.nombre: {"fotos": sum(1 for c in recortes if c.fuente == f.nombre),
                              "sin_deteccion": None, "detecciones": None}
@@ -1145,8 +1271,8 @@ def construir_informe(
                 "prioridad_particiones": list(config.duplicados.prioridad_particiones),
             },
         },
-        "recortes": _distribucion(recortes, orden),
-        "totales": {p: sum(1 for c in recortes if c.particion == p) for p in PARTICIONES},
+        "recortes": _distribucion(recortes, orden, particiones),
+        "totales": {p: sum(1 for c in recortes if c.particion == p) for p in particiones},
         "propio": propio,
         "tope_bio_ok": seleccion.tope,
         "plantulas_excluidas": seleccion.plantulas,
@@ -1200,6 +1326,11 @@ def formatear_informe(informe: dict) -> str:
             f"{duplicados['dentro_de_una_celda']['grupos']} grupos dentro de una misma partición "
             "y fuente (no se quitan)"
         )
+        con_publicas = duplicados.get("propias_con_publicas") or []
+        if con_publicas:
+            quitados = sum(len(g["quitados"]) for g in con_publicas)
+            lineas.append(f"  copias públicas de fotos propias (cv): {len(con_publicas)} grupos, "
+                          f"{quitados} recortes públicos quitados")  # fmt: skip
     lineas += [f"  AVISO: {aviso}" for aviso in informe["avisos"]]
     return "\n".join(lineas)
 
@@ -1276,6 +1407,7 @@ def construir_dataset(
             progreso(f"buscando duplicados entre {len(hechos)} recortes")
         orden = [f.nombre for f in config.fuentes]
         quitar, duplicados = resolver_duplicados(hechos, config.duplicados, orden)
+        avisos = [*avisos, *avisos_duplicados(duplicados)]
         for recorte_id in sorted(quitar):
             (parcial / "imagenes" / f"{recorte_id}.jpg").unlink()
         finales = sorted((c for c in hechos if c.recorte_id not in quitar),

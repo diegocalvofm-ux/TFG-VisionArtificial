@@ -16,6 +16,10 @@ prueba rápida de que todo funciona). Cada ejecución crea ``runs/<exp_id>/`` co
 
 El mejor punto es la época con mayor media de la exactitud equilibrada en valid de los grupos que
 tienen datos en valid. El dataset solo se lee. Todo parámetro sale del YAML (``config.py``).
+
+Con ``--cv-lechuga [K]`` (y opcionalmente ``--copiar-a DIR``) se hace la validación cruzada por
+lechuga (v2-04, ``cv_ejecutar.py``): K entrenamientos, uno por pliegue, con ``entrenar_en_carpeta``
+en modo ``ultimo`` (se usa la última época; valid no elige nada).
 """
 
 import argparse
@@ -136,9 +140,20 @@ def preparar_datos(config: ConfigEtapa2, carpeta: Path, smoke: bool) -> dict:
 
     Devuelve ``{"tablas", "objetivos", "indices_train", "mayoritarias", "pesos", "resumen"}``;
     ``resumen`` es lo que se guarda en ``datos.json``. Error (``ValueError``) si train o valid se
-    quedan vacíos.
+    quedan vacíos, o si el dataset tiene filas ``cv`` (se entrena con ``--cv-lechuga``).
     """
     tabla, sin_etiquetas = leer_recortes(carpeta)
+    return preparar_desde_tabla(config, tabla, sin_etiquetas, smoke)
+
+
+def preparar_desde_tabla(config: ConfigEtapa2, tabla: pd.DataFrame, sin_etiquetas: list[str],
+                         smoke: bool, *, cv: bool = False) -> dict:  # fmt: skip
+    """Lo mismo que ``preparar_datos`` pero con la tabla ya leída (la de un pliegue de la CV).
+
+    En lenguaje llano: en la validación cruzada (``cv=True``) la tabla es la de UN pliegue (sus
+    lechugas de prueba ya no están), así que el sobremuestreo y los pesos de clase salen solo de
+    su train. Además valid no hace falta: no decide nada (se usa el último punto).
+    """
     reparto = None
     if config.reparto_propio is not None:
         tabla, reparto = repartir_propio(tabla, config.fuente_propia, config.reparto_propio,
@@ -149,7 +164,7 @@ def preparar_datos(config: ConfigEtapa2, carpeta: Path, smoke: bool) -> dict:
         for particion in ("valid", "test"):
             tablas[particion] = subconjunto(tablas[particion], config.smoke_recortes_eval,
                                             config.semilla)  # fmt: skip
-    for particion in ("train", "valid"):
+    for particion in ("train",) if cv else ("train", "valid"):
         if tablas[particion].empty:
             raise ValueError(f"no hay recortes de {particion} en {config.dataset}: hacen falta "
                              "para entrenar y para elegir el mejor punto")  # fmt: skip
@@ -177,7 +192,7 @@ def preparar_datos(config: ConfigEtapa2, carpeta: Path, smoke: bool) -> dict:
                 f"{particion} no tiene muestras visibles de {', '.join(sin_datos)}: esos grupos no "
                 f"tienen métricas de {particion}"
                 + (f" y el criterio del mejor punto solo usa {', '.join(con_datos)}"
-                   if particion == "valid" else "")  # fmt: skip
+                   if particion == "valid" and not cv else "")  # fmt: skip
             )
     ausentes = [f"{g} ({', '.join(e)})" for g, e in sin_muestras.items() if e]
     if ausentes:
@@ -397,18 +412,63 @@ def ejecutar(
             f"La ejecución '{exp_id}' ya existe en {config.salida}/: usa otro --exp-id "
             "(no se pisa una ejecución anterior)"
         )
+    datos = preparar_datos(config, raiz / config.dataset, smoke)
+    env = entorno()
+    resumen = entrenar_en_carpeta(config, datos, carpeta, exp_id, smoke=smoke, raiz=raiz, env=env,
+                                  crear_extractor=crear_extractor, reloj=reloj,
+                                  memoria_gpu=memoria_gpu)  # fmt: skip
+    _imprimir_final(resumen, carpeta, raiz, env, smoke)
+    return resumen
+
+
+SELECCIONES = ("mejor_valid", "ultimo")
+
+
+def entrenar_en_carpeta(
+    config: ConfigEtapa2,
+    datos: dict,
+    carpeta: Path,
+    exp_id: str,
+    *,
+    smoke: bool,
+    raiz: Path,
+    env: dict,
+    seleccion: str = "mejor_valid",
+    valid_por_epoca: bool = True,
+    crear_extractor=None,
+    reloj=time.perf_counter,
+    memoria_gpu=None,
+) -> dict:
+    """Pasos 2 a 4 de ``ejecutar`` con los datos ya preparados, en ``carpeta``.
+
+    En lenguaje llano: guarda la configuración usada, el entorno, el informe del dataset y
+    ``datos.json``; entrena; evalúa; y escribe ``resumen.json``. Lo usan ``ejecutar`` (una
+    ejecución normal) y cada pliegue de la validación cruzada. ``seleccion`` dice qué pesos son
+    los finales:
+
+    - ``mejor_valid`` (lo de siempre): la época con mejor criterio en valid (``mejor.pt``);
+    - ``ultimo`` (la CV): la última época (``ultimo.pt``), sin mirar valid. No se escribe
+      ``mejor.pt``; con ``valid_por_epoca`` valid se calcula cada época solo para vigilar.
+
+    Si el entrenamiento falla, el error (sin rutas absolutas) queda en ``resumen.json`` y se
+    relanza. Devuelve el resumen.
+    """
+    if seleccion not in SELECCIONES:
+        raise ValueError(f"seleccion debe ser {' o '.join(SELECCIONES)} (llegó {seleccion!r})")
+    crear_extractor = crear_extractor or crear_extractor_timm
+    memoria_gpu = memoria_gpu or _memoria_gpu_max_mb
     dataset = raiz / config.dataset
-    datos = preparar_datos(config, dataset, smoke)
     dispositivo = resolver_dispositivo(config.dispositivo)
     usar_amp = config.precision_mixta and dispositivo == "cuda"
     epocas = config.smoke_epocas if smoke else config.epocas
     tablas = datos["tablas"]
 
     carpeta.mkdir(parents=True, exist_ok=True)
-    env = entorno()
     usada = config.a_diccionario()
     usada["entrenamiento"]["epocas"] = epocas
     usada["ejecucion"] = {"exp_id": exp_id, "smoke": smoke}
+    if seleccion != "mejor_valid":  # v1 queda igual; la CV dice que usa el último punto
+        usada["ejecucion"]["seleccion"] = seleccion
     (carpeta / "config_usada.yaml").write_text(
         yaml.safe_dump(usada, allow_unicode=True, sort_keys=False), encoding="utf-8"
     )
@@ -437,11 +497,14 @@ def ejecutar(
         "registro": _registro(env, None),
         "linea_registro": _linea_registro(env),
     }
+    if seleccion == "ultimo":
+        resumen["punto_final"] = {"seleccion": "ultimo", "epoca": None}
     inicio = reloj()
     try:
         _entrenar_y_evaluar(config, datos, carpeta, resumen, epocas=epocas,
                             dispositivo=dispositivo, usar_amp=usar_amp,
-                            crear_extractor=crear_extractor, reloj=reloj)  # fmt: skip
+                            crear_extractor=crear_extractor, reloj=reloj, seleccion=seleccion,
+                            valid_por_epoca=valid_por_epoca)  # fmt: skip
     except Exception as error:
         resumen["tiempo_entrenamiento_s"] = round(reloj() - inicio, 2)
         resumen["pesos"] = _pesos_guardados(carpeta)
@@ -453,13 +516,20 @@ def ejecutar(
     resumen["pesos"] = _pesos_guardados(carpeta)
     resumen["registro"] = _registro(env, resumen["mejor"])
     _escribir_json(carpeta / "resumen.json", resumen)
-    _imprimir_final(resumen, carpeta, raiz, env, smoke)
     return resumen
 
 
 def _entrenar_y_evaluar(config, datos, carpeta, resumen, *, epocas, dispositivo, usar_amp,
-                        crear_extractor, reloj) -> None:  # fmt: skip
-    """Pasos 3 y 4 de ``ejecutar``: rellena ``resumen`` y escribe pesos, métricas y matrices."""
+                        crear_extractor, reloj, seleccion="mejor_valid",
+                        valid_por_epoca=True) -> None:  # fmt: skip
+    """Pasos 3 y 4 de ``ejecutar``: rellena ``resumen`` y escribe pesos, métricas y matrices.
+
+    Con ``seleccion="ultimo"`` no se elige nada con valid: los pesos finales son los de la última
+    época (ver ``entrenar_en_carpeta``).
+    """
+    por_valid = seleccion == "mejor_valid"
+    if por_valid:
+        valid_por_epoca = True  # el criterio del mejor punto sale de valid
     tablas, objetivos, indices = datos["tablas"], datos["objetivos"], datos["indices_train"]
     fijar_semilla(config.semilla)
     if dispositivo == "cuda":
@@ -501,15 +571,19 @@ def _entrenar_y_evaluar(config, datos, carpeta, resumen, *, epocas, dispositivo,
 
     historial = []
     mejor_criterio = None
+    hay_valid = valid_por_epoca and "valid" in cargadores
     for epoca in range(1, epocas + 1):
         inicio = reloj()
         entrenamiento = entrenar_epoca(modelo, cargador_train, optimizador, programador,
                                        escalador, pesos, dispositivo, usar_amp)  # fmt: skip
-        valid, perdida_valid = evaluar("valid")
-        criterio = valid["criterio"]
+        valid, perdida_valid, criterio = None, None, None
+        if hay_valid:
+            valid, perdida_valid = evaluar("valid")
+            criterio = valid["criterio"]
         metadatos = {"epoca": epoca, "criterio": criterio}
         guardar_pesos(carpeta / "pesos" / "ultimo.pt", modelo, metadatos)
-        if criterio is not None and (mejor_criterio is None or criterio > mejor_criterio):
+        if por_valid and criterio is not None and (mejor_criterio is None
+                                                   or criterio > mejor_criterio):  # fmt: skip
             mejor_criterio = criterio
             guardar_pesos(carpeta / "pesos" / "mejor.pt", modelo, metadatos)
             resumen["mejor"] = {"epoca": epoca, "criterio": criterio}
@@ -518,26 +592,29 @@ def _entrenar_y_evaluar(config, datos, carpeta, resumen, *, epocas, dispositivo,
             **entrenamiento,
             "lr": [grupo["lr"] for grupo in optimizador.param_groups],
             "tiempo_s": round(reloj() - inicio, 2),
-            "valid": {"perdida": perdida_valid, **_compacta(valid)},
+            "valid": None if valid is None else {"perdida": perdida_valid, **_compacta(valid)},
         })  # fmt: skip
         resumen["epocas_completadas"] = epoca
         _escribir_json(carpeta / "metricas_por_epoca.json",
-                       {"criterio": METRICA_PRINCIPAL, "epocas": historial})  # fmt: skip
+                       {"criterio": METRICA_PRINCIPAL, "seleccion": seleccion,
+                        "epocas": historial})  # fmt: skip
         print(f"época {epoca}/{epocas}: pérdida train {_texto(entrenamiento['perdida_train'])}, "
               f"valid {_texto(perdida_valid)}, criterio {_texto(criterio)} "
               f"({historial[-1]['tiempo_s']} s)", flush=True)  # fmt: skip
 
-    if resumen["mejor"] is None:  # ninguna época tuvo criterio: no hay datos visibles en valid
-        shutil.copyfile(carpeta / "pesos" / "ultimo.pt", carpeta / "pesos" / "mejor.pt")
-        resumen["mejor"] = {"epoca": epocas, "criterio": None}
-        resumen["avisos"].append("ninguna época tuvo criterio en valid: mejor.pt es la última")
-
-    estado = torch.load(carpeta / "pesos" / "mejor.pt", map_location=dispositivo,
-                        weights_only=True)["estado"]  # fmt: skip
-    modelo.load_state_dict(estado)
+    if not por_valid:  # CV: los pesos finales son los de la última época, ya en el modelo
+        resumen["punto_final"] = {"seleccion": "ultimo", "epoca": epocas}
+    else:
+        if resumen["mejor"] is None:  # ninguna época tuvo criterio: no hay datos en valid
+            shutil.copyfile(carpeta / "pesos" / "ultimo.pt", carpeta / "pesos" / "mejor.pt")
+            resumen["mejor"] = {"epoca": epocas, "criterio": None}
+            resumen["avisos"].append("ninguna época tuvo criterio en valid: mejor.pt es la última")
+        estado = torch.load(carpeta / "pesos" / "mejor.pt", map_location=dispositivo,
+                            weights_only=True)["estado"]  # fmt: skip
+        modelo.load_state_dict(estado)
     matrices = {}
     for particion in ("valid", "test"):
-        if particion not in cargadores:
+        if particion not in cargadores or (particion == "valid" and not valid_por_epoca):
             resumen[particion], matrices[particion] = None, None
             continue
         evaluacion, perdida = evaluar(particion)
@@ -588,6 +665,16 @@ def crear_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--raiz", type=Path, default=RAIZ, help="raíz a la que son relativas las rutas"
     )
+    parser.add_argument(
+        "--cv-lechuga", type=int, nargs="?", const=0, default=None, metavar="K",
+        help="validación cruzada por lechuga con K pliegues (sin número: validacion_cruzada.k "
+        "del YAML); un exp-id que ya existe se reanuda",
+    )  # fmt: skip
+    parser.add_argument(
+        "--copiar-a", type=Path, default=None, metavar="DIR",
+        help="con --cv-lechuga: carpeta del estado (p. ej. Drive); cada pliegue se copia allí "
+        "al terminar y de allí se reanuda",
+    )  # fmt: skip
     return parser
 
 
@@ -603,7 +690,16 @@ def main(argv: list[str] | None = None, **inyecciones) -> int:
     args = crear_parser().parse_args(argv)
     try:
         config = cargar_config_etapa2(args.config)
-        ejecutar(config, args.exp_id, smoke=args.smoke, raiz=args.raiz, **inyecciones)
+        if args.cv_lechuga is not None:
+            from src.train.etapa2.cv_ejecutar import ejecutar_cv  # importa este módulo
+
+            ejecutar_cv(config, args.exp_id, k=args.cv_lechuga or None, copiar_a=args.copiar_a,
+                        smoke=args.smoke, raiz=args.raiz, **inyecciones)  # fmt: skip
+        elif args.copiar_a is not None:
+            raise ValueError("--copiar-a solo vale con --cv-lechuga")
+        else:
+            inyecciones.pop("fabricas", None)  # solo las usa la validación cruzada
+            ejecutar(config, args.exp_id, smoke=args.smoke, raiz=args.raiz, **inyecciones)
     except (ValueError, OSError, ImportError, RuntimeError) as error:
         print(f"ERROR: {sanear(str(error), args.raiz)}", file=sys.stderr)
         return 1

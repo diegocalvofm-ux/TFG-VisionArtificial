@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from src.data.dataset_etapa2 import validar_recortes
+from src.data.dataset_etapa2 import PARTICION_CV, validar_recortes
 from src.data.publicos import PARTICION_SALIDA
 from src.data.schema import GROUPS, NO_VISIBLE
 from src.data.split import _repartir, group_split
@@ -25,7 +25,7 @@ CARPETA_IMAGENES = "imagenes"
 _MAX_EN_MENSAJE = 10  # cuántos nombres se citan como mucho en un mensaje de error
 
 
-def leer_recortes(carpeta: str | Path) -> tuple[pd.DataFrame, list[str]]:
+def leer_recortes(carpeta: str | Path, admitir_cv: bool = False) -> tuple[pd.DataFrame, list[str]]:
     """Lee ``recortes.csv`` de ``carpeta``, lo valida y añade la ruta de cada imagen.
 
     En lenguaje llano: carga la tabla (todo como texto, en utf-8) y la valida con las mismas
@@ -37,6 +37,10 @@ def leer_recortes(carpeta: str | Path) -> tuple[pd.DataFrame, list[str]]:
     índice limpio (0, 1, 2...), y la lista de ``recorte_id`` quitados por no tener ningún grupo
     visible. Errores: ``FileNotFoundError`` si falta el CSV o alguna imagen (dice cuántas y
     cuáles); ``ValueError`` si la tabla no es válida.
+
+    Filas en la partición ``cv`` (fotos propias sin partición fija, dataset v2): solo las admite
+    la validación cruzada (``admitir_cv=True``). El entrenamiento normal las descartaría en
+    silencio (no son train, valid ni test), así que con ``admitir_cv=False`` es un error.
     """
     carpeta = Path(carpeta)
     ruta_csv = carpeta / NOMBRE_CSV
@@ -51,6 +55,13 @@ def leer_recortes(carpeta: str | Path) -> tuple[pd.DataFrame, list[str]]:
     if errores:
         detalle = "\n  ".join(errores[:_MAX_EN_MENSAJE])
         raise ValueError(f"{NOMBRE_CSV} no es válido ({len(errores)} problemas):\n  {detalle}")
+    en_cv = int((tabla["particion"] == PARTICION_CV).sum())
+    if en_cv and not admitir_cv:
+        raise ValueError(
+            f"{carpeta.name}/{NOMBRE_CSV} tiene {en_cv} recortes sin partición fija "
+            f"('{PARTICION_CV}'): este dataset es para la validación cruzada, entrena con "
+            "--cv-lechuga"
+        )
 
     tabla["ruta"] = [carpeta / CARPETA_IMAGENES / f"{r}.jpg" for r in tabla["recorte_id"]]
     faltan = [ruta.name for ruta in tabla["ruta"] if not ruta.is_file()]

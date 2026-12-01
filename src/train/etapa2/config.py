@@ -45,6 +45,10 @@ _ESQUEMA = {
     "smoke": ("epocas", "recortes_train", "recortes_eval"),
 }  # fmt: skip
 _CLAVES_RAIZ = ("semilla", *_ESQUEMA)
+# Sección opcional de la validación cruzada por lechuga (v2-04): sin ella, el YAML de v1 vale igual.
+SECCION_CV = "validacion_cruzada"
+_CLAVES_CV = ("k", "metadata", "valid_informativa", "pipeline", "entradas", "smoke_pliegues",
+              "smoke_tomas")  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -59,6 +63,30 @@ class Aumentos:
     rotacion_grados: float  # rotación aleatoria entre -grados y +grados (0 = sin rotación)
     brillo: float
     contraste: float
+
+
+@dataclass(frozen=True)
+class ConfigValidacionCruzada:
+    """Parámetros de ``--cv-lechuga`` (sección ``validacion_cruzada`` del YAML)."""
+
+    k: int  # pliegues por defecto (``--cv-lechuga`` sin número)
+    metadata: str  # metadata.csv: variedad de cada lechuga y referencia de las métricas
+    valid_informativa: bool  # valid (yssp/phs) por época solo para vigilar; no decide nada
+    pipeline: str  # YAML del pipeline (detector, recorte y JPEG, como exp005)
+    entradas: tuple[str, ...]  # carpetas con las fotos sin procesar de las lechugas propias
+    smoke_pliegues: int  # --smoke: solo los N primeros pliegues...
+    smoke_tomas: int  # ...y N tomas de prueba por pliegue
+
+    def a_diccionario(self) -> dict:
+        return {
+            "k": self.k,
+            "metadata": self.metadata,
+            "valid_informativa": self.valid_informativa,
+            "pipeline": self.pipeline,
+            "entradas": list(self.entradas),
+            "smoke_pliegues": self.smoke_pliegues,
+            "smoke_tomas": self.smoke_tomas,
+        }
 
 
 @dataclass(frozen=True)
@@ -90,6 +118,7 @@ class ConfigEtapa2:
     smoke_epocas: int
     smoke_recortes_train: int
     smoke_recortes_eval: int
+    validacion_cruzada: ConfigValidacionCruzada | None = None  # None = el YAML no la trae
 
     def a_diccionario(self) -> dict:
         """La configuración con la misma forma que el YAML (para guardarla con la ejecución)."""
@@ -97,6 +126,8 @@ class ConfigEtapa2:
         reparto = None
         if self.reparto_propio is not None:
             reparto = dict(zip(PARTICIONES, self.reparto_propio, strict=True))
+        cv = {} if self.validacion_cruzada is None else {
+            SECCION_CV: self.validacion_cruzada.a_diccionario()}  # fmt: skip
         return {
             "modelo": {
                 "arquitectura": self.arquitectura,
@@ -140,6 +171,7 @@ class ConfigEtapa2:
                 "recortes_train": self.smoke_recortes_train,
                 "recortes_eval": self.smoke_recortes_eval,
             },
+            **cv,
         }
 
 
@@ -148,7 +180,7 @@ def _comprobar_claves(config: dict) -> None:
     for clave in _CLAVES_RAIZ:
         if clave not in config:
             raise ValueError(f"falta '{clave}' en la configuración")
-    desconocidas = [str(c) for c in config if c not in _CLAVES_RAIZ]
+    desconocidas = [str(c) for c in config if c not in (*_CLAVES_RAIZ, SECCION_CV)]
     for seccion, claves in _ESQUEMA.items():
         datos = config[seccion]
         if not isinstance(datos, dict):
@@ -165,6 +197,39 @@ def _comprobar_claves(config: dict) -> None:
             )
     if desconocidas:
         raise ValueError(f"claves desconocidas en la configuración: {', '.join(desconocidas)}")
+
+
+def _validacion_cruzada(valor) -> ConfigValidacionCruzada | None:
+    """La sección ``validacion_cruzada``, validada; ``None`` si el YAML no la trae.
+
+    En lenguaje llano: como el resto del YAML, falta o sobra una clave = error que la nombra.
+    ``k`` es un entero >= 2, las rutas son relativas a la raíz y ``entradas`` es una lista no
+    vacía de carpetas.
+    """
+    if valor is None:
+        return None
+    if not isinstance(valor, dict):
+        raise ValueError(f"'{SECCION_CV}' debe ser un bloque con claves (llegó {valor!r})")
+    for clave in _CLAVES_CV:
+        if clave not in valor:
+            raise ValueError(f"falta '{SECCION_CV}.{clave}' en la configuración")
+    sobran = [f"{SECCION_CV}.{c}" for c in valor if c not in _CLAVES_CV]
+    if sobran:
+        raise ValueError(f"claves desconocidas en la configuración: {', '.join(sobran)}")
+    entradas = valor["entradas"]
+    if not isinstance(entradas, list) or not entradas:
+        raise ValueError(f"{SECCION_CV}.entradas: debe ser una lista de carpetas (llegó "
+                         f"{entradas!r})")  # fmt: skip
+    return ConfigValidacionCruzada(
+        k=_entero(valor["k"], f"{SECCION_CV}.k", 2),
+        metadata=_ruta_relativa(valor["metadata"], f"{SECCION_CV}.metadata"),
+        valid_informativa=_booleano(valor["valid_informativa"],
+                                    f"{SECCION_CV}.valid_informativa"),  # fmt: skip
+        pipeline=_ruta_relativa(valor["pipeline"], f"{SECCION_CV}.pipeline"),
+        entradas=tuple(_ruta_relativa(e, f"{SECCION_CV}.entradas") for e in entradas),
+        smoke_pliegues=_entero(valor["smoke_pliegues"], f"{SECCION_CV}.smoke_pliegues", 1),
+        smoke_tomas=_entero(valor["smoke_tomas"], f"{SECCION_CV}.smoke_tomas", 1),
+    )
 
 
 def _arquitectura(valor, clave: str) -> str:
@@ -266,4 +331,5 @@ def cargar_config_etapa2(ruta: str | Path) -> ConfigEtapa2:
         smoke_epocas=_entero(smoke["epocas"], "smoke.epocas", 1),
         smoke_recortes_train=_entero(smoke["recortes_train"], "smoke.recortes_train", 1),
         smoke_recortes_eval=_entero(smoke["recortes_eval"], "smoke.recortes_eval", 1),
+        validacion_cruzada=_validacion_cruzada(config.get(SECCION_CV)),
     )

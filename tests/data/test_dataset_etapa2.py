@@ -19,10 +19,15 @@ import pytest
 from src.config import load_config
 from src.data.dataset_etapa2 import (
     COLUMNAS,
+    PARTICION_CV,
+    Candidato,
+    ParametrosDuplicados,
+    avisos_duplicados,
     cargar_config,
     construir_dataset,
     formatear_informe,
     mejor_deteccion,
+    resolver_duplicados,
     validar_recortes,
 )
 from src.data.schema import GROUPS, NO_VISIBLE
@@ -743,3 +748,197 @@ def test_mejor_deteccion_corta_al_borde_y_descarta_las_cajas_sin_area():
 def test_mejor_deteccion_sin_ninguna_valida_da_none():
     assert mejor_deteccion([], 0.5, 100, 80) is None
     assert mejor_deteccion([Detection((0, 0, 10, 10), 0.4)], 0.5, 100, 80) is None
+
+
+# --- v2-04: fotos propias de varias sesiones y sin partición fija ---------------------------
+
+
+def _bloque_v2(bloque_v1: dict, **cambios) -> dict:
+    """El bloque propio con ``sesiones`` (piloto y tanda1) y ``particion: cv``."""
+    bloque = {k: v for k, v in bloque_v1.items() if k not in ("imagenes", "sesion")}
+    bloque["sesiones"] = {"piloto": "data/processed/propio_piloto",
+                          "tanda1": "data/processed/propio_tanda1"}  # fmt: skip
+    bloque["particion"] = "cv"
+    bloque.update(cambios)
+    return bloque
+
+
+def _dos_sesiones(propio_etapa2) -> dict:
+    bloque = propio_etapa2(["LB-001_0_C", "LB-001_0_F"])
+    propio_etapa2(["LI-003_0_C"], sesion="tanda1", carpeta="propio_tanda1", anadir=True,
+                  semilla=300)  # fmt: skip
+    return bloque
+
+
+def test_el_yaml_real_v2_carga_con_dos_sesiones_y_particion_cv(tmp_path):
+    destino = tmp_path / "configs" / "datasets"
+    shutil.copytree(RAIZ_REPO / "configs" / "datasets", destino)
+    for ruta in destino.glob("*.yaml"):
+        config = load_config(ruta)
+        if "zip" in config:
+            (tmp_path / config["zip"]).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / config["zip"]).write_bytes(b"")
+    for carpeta in ("propio_piloto", "propio_tanda1"):
+        (tmp_path / "data" / "processed" / carpeta).mkdir(parents=True)
+    (tmp_path / "data" / "metadata.csv").write_text("", encoding="utf-8")
+
+    v1 = cargar_config(destino / "etapa2_v1.yaml", tmp_path)
+    v2 = cargar_config(destino / "etapa2_v2.yaml", tmp_path)
+
+    assert v2.salida_rel == "data/processed/etapa2_v2"
+    propio = {f.nombre: f for f in v2.fuentes}["propio"]
+    assert propio.particion == PARTICION_CV == "cv"
+    assert [(s.sesion, s.carpeta_rel) for s in propio.sesiones] == [
+        ("piloto", "data/processed/propio_piloto"), ("tanda1", "data/processed/propio_tanda1")]
+    # Todo lo demás, igual que en v1.
+    assert (v2.recorte, v2.duplicados, v2.semilla) == (v1.recorte, v1.duplicados, v1.semilla)
+    assert propio.detector == {f.nombre: f for f in v1.fuentes}["propio"].detector
+    assert v2.fuentes[1:] == v1.fuentes[1:]
+    propio_v1 = {f.nombre: f for f in v1.fuentes}["propio"]
+    assert propio_v1.particion == "train"
+    assert [(s.sesion, s.carpeta_rel) for s in propio_v1.sesiones] == [
+        ("piloto", "data/processed/propio_piloto")]
+
+
+def test_propio_de_dos_sesiones_va_entero_a_cv(propio_etapa2, etapa2_sintetica, tmp_path):
+    bloque = _dos_sesiones(propio_etapa2)
+    ruta = etapa2_sintetica({"propio": _bloque_v2(bloque)})
+    informe = _construir(ruta, tmp_path, cargador_detector=_cargador(_modelo_una_caja()))
+
+    tabla = _csv(tmp_path)
+    assert validar_recortes(tabla) == []
+    assert tabla["imagen_origen"].tolist() == ["LB-001_0_C.jpg", "LB-001_0_F.jpg",
+                                               "LI-003_0_C.jpg"]  # fmt: skip
+    assert tabla["recorte_id"].tolist() == ["propio_000001", "propio_000002", "propio_000003"]
+    assert set(tabla["particion"]) == {"cv"}
+    assert informe["totales"] == {"train": 0, "valid": 0, "test": 0, "cv": 3}
+    assert informe["recortes"]["propio"]["cv"]["recortes"] == 3
+    controles = sorted(p.stem for p in (tmp_path / SALIDA / "control").glob("*.jpg"))
+    assert controles == ["LB-001_0_C", "LB-001_0_F", "LI-003_0_C"]
+
+
+def test_sesiones_y_forma_v1_a_la_vez_da_error(propio_etapa2, etapa2_sintetica, tmp_path):
+    bloque = _dos_sesiones(propio_etapa2)
+    mezclado = {**_bloque_v2(bloque), "imagenes": bloque["imagenes"], "sesion": "piloto"}
+    with pytest.raises(ValueError, match="sesiones"):
+        cargar_config(etapa2_sintetica({"propio": mezclado}), tmp_path)
+
+
+def test_sin_sesiones_ni_forma_v1_da_error(propio_etapa2, etapa2_sintetica, tmp_path):
+    bloque = {k: v for k, v in propio_etapa2(FOTOS).items() if k not in ("imagenes", "sesion")}
+    with pytest.raises(ValueError, match="sesiones"):
+        cargar_config(etapa2_sintetica({"propio": bloque}), tmp_path)
+
+
+@pytest.mark.parametrize("particion", ["valid", "test", "", 3])
+def test_particion_propia_no_valida_da_error(propio_etapa2, etapa2_sintetica, tmp_path,
+                                             particion):  # fmt: skip
+    bloque = _bloque_v2(_dos_sesiones(propio_etapa2), particion=particion)
+    with pytest.raises(ValueError, match="particion"):
+        cargar_config(etapa2_sintetica({"propio": bloque}), tmp_path)
+
+
+def test_image_id_repetido_entre_sesiones_da_error(propio_etapa2, etapa2_sintetica, tmp_path):
+    bloque = propio_etapa2(["LB-001_0_C", "LB-001_0_F"])
+    propio_etapa2(["LB-001_0_C"], sesion="tanda1", carpeta="propio_tanda1", anadir=True,
+                  semilla=300)  # fmt: skip
+    ruta = etapa2_sintetica({"propio": _bloque_v2(bloque)})
+    with pytest.raises(ValueError, match="LB-001_0_C"):
+        _construir(ruta, tmp_path, cargador_detector=_cargador(_modelo_una_caja()))
+    assert not (tmp_path / SALIDA).exists()
+
+
+def test_validar_recortes_acepta_cv_y_rechaza_otras(propio_etapa2, etapa2_sintetica, tmp_path):
+    bloque = _dos_sesiones(propio_etapa2)
+    _construir(etapa2_sintetica({"propio": _bloque_v2(bloque)}), tmp_path,
+               cargador_detector=_cargador(_modelo_una_caja()))  # fmt: skip
+    tabla = _csv(tmp_path)
+    assert validar_recortes(tabla) == []
+    tabla.loc[0, "particion"] = "otra"
+    assert any("particion" in e for e in validar_recortes(tabla))
+
+
+def _cand(recorte_id: str, fuente: str, particion: str, lechuga: str, huella: int) -> Candidato:
+    return Candidato(recorte_id=recorte_id, fuente=fuente, licencia="x",
+                     imagen_origen=f"{recorte_id}.jpg", ruta=f"{recorte_id}.jpg",
+                     lechuga_id=lechuga, vista="", particion=particion,
+                     etiquetas=dict.fromkeys(GROUPS, NO_VISIBLE), etiqueta_original="",
+                     huellas=(huella,))  # fmt: skip
+
+
+PARAMETROS = ParametrosDuplicados(umbral_hamming=4, giros_y_espejos=False,
+                                  prioridad_particiones=("test", "valid", "train"))  # fmt: skip
+LEJOS = 0xFFFF_FFFF_FFFF_FFFF
+
+
+def test_una_propia_cv_nunca_se_quita_y_sus_copias_publicas_si():
+    recortes = [
+        _cand("propio_000001", "propio", "cv", "LB-001", 0),
+        _cand("yssp_000001", "yssp", "train", "yssp_a", 0),
+        _cand("yssp_000002", "yssp", "test", "yssp_b", 1),
+        _cand("yssp_000003", "yssp", "train", "yssp_c", LEJOS),
+    ]
+    quitar, resumen = resolver_duplicados(recortes, PARAMETROS, ["propio", "yssp"])
+
+    assert quitar == {"yssp_000001", "yssp_000002"}  # también la de test
+    grupos = resumen["propias_con_publicas"]
+    assert len(grupos) == 1
+    assert grupos[0]["propias"] == ["propio_000001"]
+    quitados = {r["recorte_id"]: r for r in grupos[0]["quitados"]}
+    assert set(quitados) == {"yssp_000001", "yssp_000002"}
+    assert quitados["yssp_000002"] == {"recorte_id": "yssp_000002", "fuente": "yssp",
+                                       "particion": "test",
+                                       "imagen_origen": "yssp_000002.jpg"}  # fmt: skip
+    assert resumen["recortes_quitados"] == 2
+    avisos = avisos_duplicados(resumen)
+    assert len(avisos) == 1 and "2" in avisos[0] and "propias_con_publicas" in avisos[0]
+
+
+def test_duplicados_propios_entre_lechugas_distintas_dan_error():
+    recortes = [
+        _cand("propio_000001", "propio", "cv", "LI-001", 0),
+        _cand("propio_000002", "propio", "cv", "LB-002", 1),
+    ]
+    with pytest.raises(ValueError) as error:
+        resolver_duplicados(recortes, PARAMETROS, ["propio"])
+    texto = str(error.value)
+    for parte in ("propio_000001", "propio_000002", "LI-001", "LB-002"):
+        assert parte in texto
+
+
+def test_duplicados_propios_entre_lechugas_distintas_con_publica_tambien_dan_error():
+    recortes = [
+        _cand("propio_000001", "propio", "cv", "LI-001", 0),
+        _cand("propio_000002", "propio", "cv", "LB-002", 1),
+        _cand("yssp_000001", "yssp", "valid", "yssp_a", 0),
+    ]
+    with pytest.raises(ValueError, match="LB-002"):
+        resolver_duplicados(recortes, PARAMETROS, ["propio", "yssp"])
+
+
+def test_duplicados_propios_de_la_misma_lechuga_se_informan_sin_error():
+    # Como propio_000057/61 y 59/63 de etapa2_v1: LI-001 en los estados 0 y 24h.
+    recortes = [
+        _cand("propio_000057", "propio", "cv", "LI-001", 0),
+        _cand("propio_000061", "propio", "cv", "LI-001", 2),
+        _cand("propio_000059", "propio", "cv", "LI-001", LEJOS),
+        _cand("propio_000063", "propio", "cv", "LI-001", LEJOS - 1),
+    ]
+    quitar, resumen = resolver_duplicados(recortes, PARAMETROS, ["propio"])
+
+    assert quitar == set()
+    assert resumen["dentro_de_una_celda"]["grupos"] == 2
+    assert resumen["propias_con_publicas"] == []
+    assert avisos_duplicados(resumen) == []
+
+
+def test_duplicados_v1_con_propias_en_train_no_cambian():
+    recortes = [
+        _cand("propio_000001", "propio", "train", "LB-001", 0),
+        _cand("yssp_000001", "yssp", "valid", "yssp_a", 0),
+    ]
+    quitar, resumen = resolver_duplicados(recortes, PARAMETROS, ["propio", "yssp"])
+
+    assert quitar == {"propio_000001"}  # manda la partición de evaluación, como en v1
+    assert resumen["grupos"][0]["se_queda"] == {"fuente": "yssp", "particion": "valid"}
+    assert resumen["propias_con_publicas"] == []
