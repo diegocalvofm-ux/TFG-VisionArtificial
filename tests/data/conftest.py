@@ -346,6 +346,11 @@ def ingesta_sintetica(tmp_path):
     rutas cambiadas, así las pruebas usan las mismas reglas que la ingesta de verdad.
     ``cambios`` sustituye claves de primer nivel del YAML; ``excepciones`` es el texto de un
     CSV (``codificacion`` permite probar el BOM); ``hoja`` pasa opciones a la hoja.
+
+    ``base`` elige el YAML real del que se parte (``propio_piloto.yaml`` o ``propio_tanda1.yaml``);
+    sin ``excepciones`` el YAML queda sin CSV de excepciones. Con ``subcarpeta`` todo va a
+    ``raw/<subcarpeta>/``, ``processed/<subcarpeta>`` y ``configs/<subcarpeta>.yaml``: así dos
+    sesiones pueden convivir en la misma raíz (y el mismo ``data/metadata.csv``).
     """
     import yaml
 
@@ -357,24 +362,30 @@ def ingesta_sintetica(tmp_path):
         excepciones: str | None = None,
         codificacion: str = "utf-8",
         hoja: dict | None = None,
+        base: str = "propio_piloto.yaml",
+        subcarpeta: str | None = None,
     ) -> Path:
+        crudo = f"raw/{subcarpeta}" if subcarpeta else "raw"
         for nombre in fotos:
-            _escribir_jpg(tmp_path / "raw" / "fotos" / nombre)
-        (tmp_path / "raw" / "fotos").mkdir(parents=True, exist_ok=True)
-        _escribir_hoja(tmp_path / "raw" / "hoja.xlsx", filas, **(hoja or {}))
+            _escribir_jpg(tmp_path / crudo / "fotos" / nombre)
+        (tmp_path / crudo / "fotos").mkdir(parents=True, exist_ok=True)
+        _escribir_hoja(tmp_path / crudo / "hoja.xlsx", filas, **(hoja or {}))
 
-        with open(
-            RAIZ_REPO / "configs" / "datasets" / "propio_piloto.yaml", encoding="utf-8"
-        ) as archivo:
+        with open(RAIZ_REPO / "configs" / "datasets" / base, encoding="utf-8") as archivo:
             config = copy.deepcopy(yaml.safe_load(archivo))
-        config.update(fotos="raw/fotos", hoja="raw/hoja.xlsx", salida="processed/propio")
+        config.update(
+            fotos=f"{crudo}/fotos",
+            hoja=f"{crudo}/hoja.xlsx",
+            salida=f"processed/{subcarpeta or 'propio'}",
+            excepciones=None,
+        )
         if excepciones is not None:
-            ruta_csv = tmp_path / "raw" / "excepciones.csv"
+            ruta_csv = tmp_path / crudo / "excepciones.csv"
             ruta_csv.write_text(excepciones, encoding=codificacion)
-            config["excepciones"] = "raw/excepciones.csv"
+            config["excepciones"] = f"{crudo}/excepciones.csv"
         config.update(cambios or {})
 
-        ruta_yaml = tmp_path / "configs" / "propio.yaml"
+        ruta_yaml = tmp_path / "configs" / f"{subcarpeta or 'propio'}.yaml"
         ruta_yaml.parent.mkdir(parents=True, exist_ok=True)
         # sort_keys=False: el orden de vistas y estados del YAML es el orden del informe.
         texto = yaml.safe_dump(config, allow_unicode=True, sort_keys=False)

@@ -6,7 +6,8 @@ Qué hace, en lenguaje llano:
    (p. ej. ``LB-001_5_C.jpg``: batavia 1, estado 5, vista cenital).
 2. Lee la hoja de captura: una fila por lechuga y estado con lo que se le hizo, los recuentos de
    hojas dañadas y amarillas, si el daño se ve en las fotos y notas.
-3. Con las reglas del YAML (``configs/datasets/propio_piloto.yaml``) decide la etiqueta de cada
+3. Con las reglas del YAML (``configs/datasets/propio_piloto.yaml``, ``propio_tanda1.yaml``...)
+   decide la etiqueta de cada
    uno de los seis grupos en cada foto, en este orden: por estado y variedad, por los recuentos
    de la hoja, según lo que se ve desde esa vista (y el "No" de la hoja) y, al final, las
    excepciones escritas a mano, que ganan sobre todo lo anterior.
@@ -62,9 +63,15 @@ _PREFIJO = re.compile(r"[A-Z]+")
 _CLAVES = frozenset(
     ("fuente", "sesion", "licencia", "dispositivo", "fotos", "hoja", "hoja_nombre",
      "excepciones", "salida", "columnas", "variedades", "vistas", "conservacion", "estados",
-     "serie", "estado_0", "por_estado", "recuentos", "visibilidad", "no_se_ve")
+     "serie", "estado_0", "por_estado", "envejecimiento", "recuentos", "visibilidad", "no_se_ve")
 )  # fmt: skip
-_OPCIONALES = frozenset(("dispositivo", "excepciones"))
+_OPCIONALES = frozenset(("dispositivo", "excepciones", "envejecimiento"))
+# Estado de envejecimiento genérico en el nombre de la foto: 24h, 72h, 100h (sin ceros delante).
+_CODIGO_ENVEJECIMIENTO = re.compile(r"[1-9][0-9]*h")
+# Forma <N>h de un código escrito a mano en 'estados' (para detectar que choca con la genérica).
+_FORMA_HORAS = re.compile(r"[0-9]+h")
+# Subcarpetas de la carpeta de fotos que se ignoran (p. ej. _revision, con los mosaicos).
+PREFIJO_IGNORADA = "_"
 # Columnas de la hoja que la ingesta necesita siempre (las de los recuentos las nombra el YAML).
 _COLUMNAS_HOJA = ("lechuga", "variedad", "estado", "se_ve_dano", "notas")
 _COLUMNAS_EXCEPCIONES = ("lechuga", "estado", "grupo", "etiqueta")
@@ -87,6 +94,7 @@ class Reglas:
     serie: dict[str, float]  # código de la serie temporal -> horas desde el corte
     estado_0: dict[str, dict[str, str]]  # variedad -> grupo -> etiqueta
     por_estado: dict[str, dict[str, str]]  # grupo -> código -> etiqueta (o HEREDA_ESTADO_0)
+    envejecimiento: dict[str, str] | None  # grupo -> etiqueta de cualquier "<N>h"; None = no hay
     recuentos: dict[str, tuple[str, tuple[str, str, str]]]  # grupo -> (columna, 3 etiquetas)
     leve_desde: int
     grave_desde: int
@@ -343,6 +351,51 @@ def _validar_por_estado(
     return estado_0, por_estado
 
 
+def _validar_envejecimiento(
+    config: dict,
+    estados: tuple[str, ...],
+    estado_0: dict[str, dict[str, str]],
+    por_estado: dict[str, dict[str, str]],
+) -> dict[str, str] | None:
+    """``envejecimiento`` (opcional): la regla de cualquier estado ``<N>h``. ``None`` si no está.
+
+    En lenguaje llano: es como una columna más de ``por_estado`` que vale para 24h, 72h, 96h...
+    sin tener que escribir cada uno. Tiene los mismos grupos que ``por_estado`` (ni uno más ni
+    uno menos), cada uno con una etiqueta de su grupo o ``estado_0`` (solo donde ``por_estado``
+    lo admite). Si existe, ningún código de ``estados`` puede tener la forma ``<N>h``: no se
+    sabría qué regla aplicar a ese estado.
+    """
+    crudo = config.get("envejecimiento")
+    if crudo is None:
+        return None
+    if not isinstance(crudo, dict) or not crudo:
+        raise _error("'envejecimiento' debe ser un diccionario grupo: etiqueta no vacío")
+    crudo = {str(k): v for k, v in crudo.items()}
+    faltan = [g for g in por_estado if g not in crudo]
+    sobran = [g for g in crudo if g not in por_estado]
+    if faltan or sobran:
+        raise _error(
+            f"envejecimiento: necesita los grupos de por_estado ({', '.join(por_estado)}); "
+            f"faltan: {', '.join(faltan) or '-'}; sobran: {', '.join(sobran) or '-'}"
+        )
+    con_estado_0 = set.intersection(*(set(g) for g in estado_0.values()))
+    for grupo, etiqueta in crudo.items():
+        if etiqueta != HEREDA_ESTADO_0:
+            _comprobar_etiqueta(grupo, etiqueta, f"envejecimiento.{grupo}")
+        elif grupo not in con_estado_0:
+            raise _error(
+                f"envejecimiento.{grupo}: '{HEREDA_ESTADO_0}' solo vale en los grupos que define "
+                f"estado_0 para todas las variedades ({', '.join(sorted(con_estado_0))})"
+            )
+    chocan = [c for c in estados if _FORMA_HORAS.fullmatch(c)]
+    if chocan:
+        raise _error(
+            f"estados: {', '.join(chocan)} ya los cubre 'envejecimiento'; quítalos de estados, "
+            "serie y por_estado"
+        )
+    return crudo
+
+
 def _validar_recuentos(config: dict, columnas: dict[str, str]) -> dict:
     """``recuentos``: umbrales, palabras y grupos que salen de un recuento de la hoja.
 
@@ -428,6 +481,7 @@ def validar_reglas(config: dict) -> Reglas:
     variedades, patron_lechuga, vistas, conservacion = _validar_identidad(config)
     estados, serie, alias = _validar_estados(config)
     estado_0, por_estado = _validar_por_estado(config, estados, variedades)
+    envejecimiento = _validar_envejecimiento(config, estados, estado_0, por_estado)
     recuentos = _validar_recuentos(config, columnas)
 
     ambos = [g for g in GROUPS if g in por_estado and g in recuentos["grupos"]]
@@ -445,8 +499,12 @@ def validar_reglas(config: dict) -> Reglas:
     if sin_defecto not in GROUPS[grupo]:
         raise _error(f"no_se_ve: '{sin_defecto}' no es una etiqueta de '{grupo}'")
 
+    # El estado del nombre: uno de 'estados' y, si hay envejecimiento, también cualquier <N>h.
+    estado = _alternativas(estados)
+    if envejecimiento is not None:
+        estado += f"|{_CODIGO_ENVEJECIMIENTO.pattern}"
     patron_nombre = re.compile(
-        rf"(?P<lechuga>{patron_lechuga.pattern})_(?P<estado>{_alternativas(estados)})"
+        rf"(?P<lechuga>{patron_lechuga.pattern})_(?P<estado>{estado})"
         rf"_(?P<letra>{_alternativas(vistas)})"
     )
     dispositivo = config.get("dispositivo")
@@ -464,6 +522,7 @@ def validar_reglas(config: dict) -> Reglas:
         serie=serie,
         estado_0=estado_0,
         por_estado=por_estado,
+        envejecimiento=envejecimiento,
         recuentos=recuentos["grupos"],
         leve_desde=recuentos["leve_desde"],
         grave_desde=recuentos["grave_desde"],
@@ -479,8 +538,9 @@ def validar_reglas(config: dict) -> Reglas:
 def cargar_config(ruta: str | Path, raiz: str | Path) -> Config:
     """Lee el YAML de la ingesta, valida sus reglas y resuelve sus rutas contra ``raiz``.
 
-    Comprueba también que existen la carpeta de fotos, la hoja y (si se da) el CSV de
-    excepciones; si no, lanza ``FileNotFoundError`` con la ruta relativa del YAML.
+    Comprueba también que existen la carpeta de fotos y la hoja; si no, lanza
+    ``FileNotFoundError`` con la ruta relativa del YAML. El CSV de excepciones es opcional
+    aunque el YAML lo nombre: si no existe todavía, ``ingerir`` sigue sin excepciones y avisa.
     """
     raiz = Path(raiz)
     config = load_config(ruta)
@@ -502,10 +562,8 @@ def cargar_config(ruta: str | Path, raiz: str | Path) -> Config:
     excepciones = None
     if not is_blank(config.get("excepciones")):
         excepciones = ruta_de("excepciones")
-        if not excepciones.is_file():
-            raise FileNotFoundError(
-                f"No se encuentra el CSV de excepciones {config['excepciones']}"
-            )
+        if excepciones.exists() and not excepciones.is_file():
+            raise _error(f"'excepciones' ({config['excepciones']}) no es un archivo")
     return Config(
         reglas=reglas,
         fotos=fotos,
@@ -516,21 +574,69 @@ def cargar_config(ruta: str | Path, raiz: str | Path) -> Config:
     )
 
 
+# --- Estados ------------------------------------------------------------------------------
+
+
+def es_envejecimiento(codigo: str, reglas: Reglas) -> bool:
+    """True si el código es un estado ``<N>h`` que cubre la regla genérica ``envejecimiento``.
+
+    Los estados escritos a mano en ``estados`` (como 24h en el piloto) no cuentan: siguen su
+    propia regla de ``por_estado`` y ``serie``.
+    """
+    return (
+        reglas.envejecimiento is not None
+        and codigo not in reglas.estados
+        and _CODIGO_ENVEJECIMIENTO.fullmatch(codigo) is not None
+    )
+
+
+def horas_desde_corte(codigo: str, reglas: Reglas) -> float | None:
+    """Horas desde el corte de un estado de la serie temporal; ``None`` si no es de la serie.
+
+    En lenguaje llano: los de ``serie`` dan sus horas del YAML y los ``<N>h`` genéricos dan N.
+    """
+    if codigo in reglas.serie:
+        return reglas.serie[codigo]
+    if es_envejecimiento(codigo, reglas):
+        return int(codigo[:-1])
+    return None
+
+
+def etiqueta_por_estado(grupo: str, codigo: str, reglas: Reglas) -> str:
+    """Etiqueta (o ``estado_0``) que el YAML da a un grupo de ``por_estado`` en ese estado."""
+    if es_envejecimiento(codigo, reglas):
+        return reglas.envejecimiento[grupo]
+    return reglas.por_estado[grupo][codigo]
+
+
+def _traducir(valor, reglas: Reglas) -> str | None:
+    """``traducir_estado`` con las reglas: admite ``<N>h`` si el YAML tiene ``envejecimiento``."""
+    return traducir_estado(valor, reglas.alias, envejecimiento=reglas.envejecimiento is not None)
+
+
 # --- Fotos y hoja -------------------------------------------------------------------------
+
+
+def es_carpeta_ignorada(ruta: Path) -> bool:
+    """True si es una subcarpeta que empieza por ``_`` (p. ej. ``_revision``): no son fotos."""
+    return ruta.is_dir() and ruta.name.startswith(PREFIJO_IGNORADA)
 
 
 def leer_fotos(carpeta: str | Path, reglas: Reglas) -> tuple[list[Foto], list[str]]:
     """Lee los nombres de la carpeta de fotos. Devuelve (fotos ordenadas por nombre, errores).
 
     En lenguaje llano: cada archivo tiene que llamarse ``<lechuga>_<estado>_<vista>.jpg`` (o
-    ``.jpeg``, en mayúsculas o minúsculas) con los prefijos, estados y letras del YAML. Todo lo
-    que no encaje (otro nombre, otra extensión, una subcarpeta) se junta en UN error que lo
-    nombra todo. También es error que dos archivos den el mismo ``image_id``
-    (``X.jpg`` y ``X.jpeg``); esas fotos no se devuelven.
+    ``.jpeg``, en mayúsculas o minúsculas) con los prefijos, estados y letras del YAML (y, si hay
+    ``envejecimiento``, cualquier estado ``<N>h``). Las subcarpetas que empiezan por ``_`` (como
+    ``_revision``) se saltan sin mirar dentro. Todo lo demás que no encaje (otro nombre, otra
+    extensión, otra subcarpeta) se junta en UN error que lo nombra todo. También es error que
+    dos archivos den el mismo ``image_id`` (``X.jpg`` y ``X.jpeg``); esas fotos no se devuelven.
     """
     carpeta = Path(carpeta)
     fotos, malos = [], []
     for ruta in sorted(carpeta.iterdir(), key=lambda p: p.name):
+        if es_carpeta_ignorada(ruta):
+            continue
         coincidencia = reglas.patron_nombre.fullmatch(ruta.stem)
         if not ruta.is_file() or ruta.suffix.lower() not in EXTENSIONES_FOTO or not coincidencia:
             malos.append(ruta.name + ("/" if ruta.is_dir() else ""))
@@ -547,10 +653,13 @@ def leer_fotos(carpeta: str | Path, reglas: Reglas) -> tuple[list[Foto], list[st
 
     errores = []
     if malos:
+        estados = ", ".join(reglas.estados)
+        if reglas.envejecimiento is not None:
+            estados += " o <N>h"
         errores.append(
             f"{len(malos)} archivo(s) de la carpeta de fotos no siguen el formato "
             f"<lechuga>_<estado>_<vista>.jpg (lechuga {'/'.join(reglas.variedades)}-NNN, estado "
-            f"{', '.join(reglas.estados)}, vista {', '.join(reglas.vistas)}): {', '.join(malos)}"
+            f"{estados}, vista {', '.join(reglas.vistas)}): {', '.join(malos)}"
         )
     por_id = defaultdict(list)
     for foto in fotos:
@@ -573,7 +682,9 @@ def filas_de_hoja(
 
     - si alguna celda tiene solo guiones, ese estado no se hizo: se ignora (y se anota);
     - la lechuga tiene que tener el formato del YAML (``LI-001``; da igual mayúsculas);
-    - el estado se traduce a su código con los textos de ``estados`` (si no se entiende, error);
+    - el estado se traduce a su código con los textos de ``estados`` y, si hay
+      ``envejecimiento``, cualquier "N h" ("Envejecimiento 72 h") es ``<N>h`` (si no se entiende,
+      error);
     - la variedad, si viene, tiene que coincidir con la del prefijo de la lechuga;
     - los recuentos se leen con ``leer_recuento`` (vacío = desconocido) y "¿Se ve el daño?" con
       ``leer_se_ve``;
@@ -587,7 +698,7 @@ def filas_de_hoja(
     for cruda in crudas:
         numero = cruda["fila"]
         lechuga = texto_celda(cruda["lechuga"]).upper()
-        codigo = traducir_estado(cruda["estado"], reglas.alias)
+        codigo = _traducir(cruda["estado"], reglas)
         if cruda["no_hecha"]:
             estado = codigo or texto_celda(cruda["estado"])
             ignoradas.append({"fila": numero, "lechuga": lechuga, "estado": estado})
@@ -653,8 +764,16 @@ def filas_de_hoja(
 
 
 def _orden_toma(reglas: Reglas):
-    """Clave para ordenar tomas: por lechuga y luego por el orden de los estados en el YAML."""
-    return lambda toma: (toma[0], reglas.estados.index(toma[1]))
+    """Clave para ordenar tomas: por lechuga, luego los estados en el orden del YAML y, detrás,
+    los ``<N>h`` genéricos de menos a más horas (96h antes que 100h)."""
+
+    def clave(toma: tuple[str, str]) -> tuple:
+        lechuga, estado = toma
+        if estado in reglas.estados:
+            return (lechuga, 0, reglas.estados.index(estado))
+        return (lechuga, 1, int(estado[:-1]))
+
+    return clave
 
 
 def cruzar(
@@ -712,14 +831,15 @@ def etiquetas_de_estado(fila: FilaHoja, reglas: Reglas) -> tuple[dict[str, str],
     (etiquetas, grupos con recuento desconocido).
 
     En lenguaje llano: los grupos de ``por_estado`` toman la etiqueta que el YAML da a ese
-    estado (``estado_0`` = la del estado 0 de su variedad: así 24h y 48h heredan corte y recorte).
+    estado, y los ``<N>h`` genéricos la de ``envejecimiento`` (``estado_0`` = la del estado 0 de
+    su variedad: así 24h, 72h... heredan corte y recorte).
     Los grupos de ``recuentos`` miran el número de la hoja: menos de ``leve_desde`` es la
     primera etiqueta (sin daño), desde ``leve_desde`` la segunda (leve) y desde ``grave_desde``
     la tercera (grave). Un recuento desconocido deja el grupo en ``NO_VISIBLE``.
     """
     etiquetas = {}
-    for grupo, por_codigo in reglas.por_estado.items():
-        etiqueta = por_codigo[fila.estado]
+    for grupo in reglas.por_estado:
+        etiqueta = etiqueta_por_estado(grupo, fila.estado, reglas)
         if etiqueta == HEREDA_ESTADO_0:
             etiqueta = reglas.estado_0[fila.variedad][grupo]
         etiquetas[grupo] = etiqueta
@@ -788,7 +908,7 @@ def leer_excepciones(
     for posicion, fila in enumerate(tabla.to_dict("records")):
         linea = posicion + 2  # la línea 1 es la cabecera
         lechuga = fila["lechuga"].strip().upper()
-        estado = traducir_estado(fila["estado"], reglas.alias) or fila["estado"].strip()
+        estado = _traducir(fila["estado"], reglas) or fila["estado"].strip()
         grupo, etiqueta = fila["grupo"].strip(), fila["etiqueta"].strip()
         letra = (fila.get("vista") or "").strip().upper() or None
         problemas = []
@@ -862,7 +982,8 @@ def filas_metadata(
     En lenguaje llano: identidad de la foto (``image_id``, lechuga, vista, fuente, licencia,
     sesión), las seis etiquetas y la ``salida_global`` que sale de la regla de agregación
     existente, y el contexto de captura: variedad, ``estado_seq`` (el código del estado; los de la
-    serie temporal valen 0), ``horas_desde_corte`` (solo en la serie), conservación, intervención
+    serie temporal, también los ``<N>h`` genéricos, valen 0), ``horas_desde_corte`` (solo en la
+    serie: las horas de ``serie`` o la N de ``<N>h``), conservación, intervención
     (texto del estado de la hoja y las notas), dispositivo y nombre del archivo original.
     ``filas`` es ``{toma: FilaHoja}`` y ``etiquetas`` es ``{image_id: {grupo: etiqueta}}``.
     """
@@ -870,7 +991,7 @@ def filas_metadata(
     for foto in fotos:
         hoja = filas[foto.toma]
         etiquetas_foto = etiquetas[foto.image_id]
-        en_serie = foto.estado in reglas.serie
+        horas = horas_desde_corte(foto.estado, reglas)  # None si no es de la serie temporal
         registro = dict.fromkeys(METADATA_COLUMNS, "")
         registro.update(etiquetas_foto)
         registro.update(
@@ -883,8 +1004,8 @@ def filas_metadata(
             sesion=reglas.sesion,
             salida_global=aggregate(etiquetas_foto, tabla).level,
             variedad=hoja.variedad,
-            estado_seq="0" if en_serie else foto.estado,
-            horas_desde_corte=_numero_texto(reglas.serie[foto.estado]) if en_serie else "",
+            estado_seq=foto.estado if horas is None else "0",
+            horas_desde_corte="" if horas is None else _numero_texto(horas),
             conservacion=reglas.conservacion[foto.lechuga],
             intervencion=(
                 f"{hoja.estado_texto}; notas: {hoja.notas}" if hoja.notas else hoja.estado_texto
@@ -1122,7 +1243,9 @@ def ingerir(
 
     En lenguaje llano, en este orden:
 
-    1. lee el YAML, las fotos, la hoja y (si las hay) las excepciones, y los cruza;
+    1. lee el YAML, las fotos, la hoja y (si las hay) las excepciones, y los cruza; un CSV de
+       excepciones que el YAML nombra pero no existe, o una subcarpeta ``_xxx`` de las fotos,
+       solo dan un aviso;
     2. si hay errores, los junta en un único ``ValueError`` y no escribe nada;
     3. etiqueta cada foto, construye sus filas, las fusiona con ``metadata.csv`` y valida la
        tabla completa con el esquema; comprueba también que la carpeta de salida se puede borrar;
@@ -1139,6 +1262,12 @@ def ingerir(
     if not reglas.dispositivo:
         avisos.append("'dispositivo' está vacío en el YAML: la columna dispositivo irá vacía")
 
+    avisos += [
+        f"se ignora la subcarpeta {ruta.name}/ de la carpeta de fotos (empieza por "
+        f"'{PREFIJO_IGNORADA}')"
+        for ruta in sorted(config.fotos.iterdir(), key=lambda p: p.name)
+        if es_carpeta_ignorada(ruta)
+    ]
     fotos, errores = leer_fotos(config.fotos, reglas)
     try:
         crudas = leer_hoja(config.hoja, config.hoja_nombre, reglas.columnas)
@@ -1153,7 +1282,12 @@ def ingerir(
         for lechuga in sorted({f.lechuga for f in fotos} - set(reglas.conservacion))
     ]
     excepciones: list[Excepcion] = []
-    if config.excepciones is not None:
+    if config.excepciones is not None and not config.excepciones.exists():
+        avisos.append(
+            f"no existe el CSV de excepciones {_relativa(config.excepciones, raiz)}: se ingiere "
+            "sin excepciones"
+        )
+    elif config.excepciones is not None:
         excepciones, errores_excepciones = leer_excepciones(config.excepciones, reglas, fotos)
         errores += errores_excepciones
     _fallar_si_hay(errores)

@@ -6,6 +6,7 @@ import pytest
 
 from src.config import load_config
 from src.data.hoja_captura import (
+    codigo_envejecimiento,
     es_no_hecha,
     leer_hoja,
     leer_recuento,
@@ -61,6 +62,40 @@ def test_traducir_estado_tolera_variaciones(texto, codigo):
 @pytest.mark.parametrize("texto", ["Golpe fuerte", "corte", "9", 9, 5.5, "", None])
 def test_traducir_estado_desconocido_devuelve_none(texto):
     assert traducir_estado(texto, REGLAS.alias) is None
+
+
+@pytest.mark.parametrize(
+    "texto, codigo",
+    [
+        ("Envejecimiento 72 h", "72h"),
+        ("72 h", "72h"),
+        ("72h", "72h"),
+        ("72H", "72h"),
+        ("72 horas", "72h"),
+        ("envejecimiento 96h", "96h"),
+        ("Envejecimiento, 120 h.", "120h"),
+        ("072 h", "72h"),  # el código va sin ceros delante
+        ("24 h", "24h"),
+    ],
+)
+def test_codigo_envejecimiento_reconoce_n_horas(texto, codigo):
+    assert codigo_envejecimiento(texto) == codigo
+
+
+@pytest.mark.parametrize(
+    "texto",
+    ["0 h", "72", "h", "72 min", "rasgada poco", "envejecimiento", "72 h golpe", "", None, 72],
+)
+def test_codigo_envejecimiento_otro_texto_devuelve_none(texto):
+    assert codigo_envejecimiento(texto) is None
+
+
+def test_traducir_estado_con_envejecimiento_admite_cualquier_n():
+    assert traducir_estado("Envejecimiento 72 h", REGLAS.alias) is None  # sin el parámetro, no
+    assert traducir_estado("Envejecimiento 72 h", REGLAS.alias, envejecimiento=True) == "72h"
+    # Los alias del YAML siguen ganando y el resto de textos no cambia.
+    assert traducir_estado("Pocas hojas rasgada", REGLAS.alias, envejecimiento=True) == "5"
+    assert traducir_estado("Golpe fuerte", REGLAS.alias, envejecimiento=True) is None
 
 
 # --- Recuentos ----------------------------------------------------------------------------
