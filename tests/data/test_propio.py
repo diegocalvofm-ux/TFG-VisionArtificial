@@ -772,6 +772,69 @@ def test_envejecimiento_no_valido_da_error_que_lo_explica(cambio, mensaje):
         validar_reglas(config)
 
 
+# --- Tanda 1: alias de "¿Se ve el daño en las fotos?" --------------------------------------
+
+
+def test_alias_de_se_ve_de_la_tanda1():
+    """Decisión del autor: "Sí, bien" y "Solo en alguna vista" = sí; "No se ve" = no."""
+    assert REGLAS_TANDA1.se_ve_alias == {
+        "si bien": True, "solo en alguna vista": True, "no se ve": False,
+    }  # fmt: skip
+    assert REGLAS.se_ve_alias == {}  # el piloto no tiene la clave: solo no, sí o vacío
+
+
+@pytest.mark.parametrize(
+    "valor, mensaje",
+    [
+        (["Sí, bien"], "diccionario"),
+        ({"si": ["Sí, bien"], "quizá": ["Puede"]}, "quizá"),
+        ({False: ["No se ve"]}, "False"),  # 'no' sin comillas: YAML lo lee como False
+        ({"sí": "Sí, bien"}, "lista"),
+        ({"sí": []}, "lista"),
+        ({"sí": ["  "]}, "vacío"),
+        ({"sí": ["Se ve"], "no": ["se ve"]}, "se ve"),  # el mismo texto en sí y en no
+        ({"sí": ["No"]}, "'no'"),  # choca con la respuesta básica contraria
+    ],
+)
+def test_se_ve_dano_no_valido_da_error_que_lo_explica(valor, mensaje):
+    config = copy.deepcopy(CONFIG_TANDA1)
+    config["se_ve_dano"] = valor
+    with pytest.raises(ValueError, match=f"se_ve_dano.*{mensaje}"):
+        validar_reglas(config)
+
+
+def test_ingesta_con_los_textos_de_la_hoja_real(ingesta_sintetica, fila_hoja, tmp_path):
+    """Los tres textos del desplegable de la hoja de la tanda 1 se leen con los alias del YAML:
+    "No se ve" oculta el daño físico; "Solo en alguna vista" y "Sí, bien" lo dejan como está."""
+    ruta = ingesta_sintetica(
+        [*_cuatro("LI-003", "5"), *_cuatro("LI-004", "5"), *_cuatro("LB-003", "6")],
+        [
+            fila_hoja("LI-003", "Pocas hojas rasgadas", se_ve="No se ve"),
+            fila_hoja("LI-004", "Pocas hojas rasgadas", se_ve="Solo en alguna vista"),
+            fila_hoja("LB-003", "Golpe", se_ve="Sí, bien"),
+        ],
+        base=TANDA1,
+    )
+
+    _ingerir(ruta, tmp_path)
+
+    df = _metadata(tmp_path).set_index("image_id")
+    assert set(df.loc[[f"LI-003_5_{v}" for v in "CFG"], "daño_fisico"]) == {NO_VISIBLE}
+    assert set(df.loc[[f"LI-004_5_{v}" for v in "CFG"], "daño_fisico"]) == {"TORN_LEAF"}
+    assert set(df.loc[[f"LB-003_6_{v}" for v in "CFG"], "daño_fisico"]) == {"BRUISE_CRUSH"}
+
+
+def test_sin_alias_los_textos_de_la_hoja_real_dan_error(ingesta_sintetica, fila_hoja, tmp_path):
+    ruta = ingesta_sintetica(
+        _cuatro("LI-003", "5"),
+        [fila_hoja("LI-003", "Pocas hojas rasgadas", se_ve="Solo en alguna vista")],
+        base=TANDA1,
+        cambios={"se_ve_dano": None},
+    )
+    with pytest.raises(ValueError, match="Solo en alguna vista"):
+        _ingerir(ruta, tmp_path)
+
+
 def test_nombres_de_envejecimiento_con_cualquier_n(tmp_path, jpg_sintetico):
     for nombre in ("LI-005_72h_C.jpg", "LB-005_96h_B.jpg", "LI-005_100h_G.jpeg", "LI-003_8_F.jpg"):
         jpg_sintetico(tmp_path / nombre)

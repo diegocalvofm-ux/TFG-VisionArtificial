@@ -152,6 +152,25 @@ def test_se_ve_con_otro_texto_da_error(valor):
         leer_se_ve(valor)
 
 
+# Alias como los guarda validar_reglas: texto normalizado -> respuesta.
+ALIAS_SE_VE = {"si bien": True, "solo en alguna vista": True, "no se ve": False}
+
+
+@pytest.mark.parametrize(
+    "valor, esperado",
+    [("Sí, bien", True), ("SOLO EN ALGUNA VISTA", True), ("Solo en alguna vista.", True),
+     ("No se ve", False), ("No", False), ("Sí", True), (None, None)],
+)  # fmt: skip
+def test_leer_se_ve_con_alias(valor, esperado):
+    assert leer_se_ve(valor, ALIAS_SE_VE) is esperado
+
+
+def test_se_ve_con_alias_y_otro_texto_da_error_que_los_lista():
+    with pytest.raises(ValueError, match="no se ve") as error:
+        leer_se_ve("A veces", ALIAS_SE_VE)
+    assert "solo en alguna vista" in str(error.value)
+
+
 @pytest.mark.parametrize(
     "celdas, esperado",
     [

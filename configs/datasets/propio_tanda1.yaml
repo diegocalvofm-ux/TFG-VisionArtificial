@@ -166,3 +166,13 @@ visibilidad:
 no_se_ve:
   grupo: daño_fisico
   sin_defecto: PHYSICAL_OK
+
+# Textos del desplegable de la hoja de la tanda 1 en "¿Se ve el daño en las fotos?" -> respuesta
+# ("no", "sí" y vacío valen siempre). Claves entre comillas: sin ellas YAML lee no como False.
+# LIMITACIÓN (decisión del autor): "Solo en alguna vista" se lee como sí. La etiqueta de
+# daño_fisico es por toma, así que en alguna de sus vistas el daño puede no verse aunque la foto
+# lo lleve; marcarlo vista a vista (con la columna vista del CSV de excepciones) queda como
+# mejora futura.
+se_ve_dano:
+  "sí": ["Sí, bien", "Solo en alguna vista"]
+  "no": ["No se ve"]

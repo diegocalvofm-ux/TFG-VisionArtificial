@@ -32,6 +32,7 @@ import pandas as pd
 
 from src.config import load_config
 from src.data.hoja_captura import (
+    RESPUESTAS_SE_VE,
     leer_hoja,
     leer_recuento,
     leer_se_ve,
@@ -63,9 +64,10 @@ _PREFIJO = re.compile(r"[A-Z]+")
 _CLAVES = frozenset(
     ("fuente", "sesion", "licencia", "dispositivo", "fotos", "hoja", "hoja_nombre",
      "excepciones", "salida", "columnas", "variedades", "vistas", "conservacion", "estados",
-     "serie", "estado_0", "por_estado", "envejecimiento", "recuentos", "visibilidad", "no_se_ve")
+     "serie", "estado_0", "por_estado", "envejecimiento", "recuentos", "visibilidad", "no_se_ve",
+     "se_ve_dano")
 )  # fmt: skip
-_OPCIONALES = frozenset(("dispositivo", "excepciones", "envejecimiento"))
+_OPCIONALES = frozenset(("dispositivo", "excepciones", "envejecimiento", "se_ve_dano"))
 # Estado de envejecimiento genérico en el nombre de la foto: 24h, 72h, 100h (sin ceros delante).
 _CODIGO_ENVEJECIMIENTO = re.compile(r"[1-9][0-9]*h")
 # Forma <N>h de un código escrito a mano en 'estados' (para detectar que choca con la genérica).
@@ -102,6 +104,7 @@ class Reglas:
     visibilidad: dict[str, frozenset[str]]  # grupo -> letras de las vistas en que se ve
     no_se_ve_grupo: str
     no_se_ve_sin_defecto: str
+    se_ve_alias: dict[str, bool]  # texto normalizado de "¿Se ve el daño?" -> respuesta ({}: no)
     patron_lechuga: re.Pattern
     patron_nombre: re.Pattern  # nombre de archivo sin extensión, con grupos lechuga/estado/letra
 
@@ -464,6 +467,52 @@ def _validar_visibilidad(config: dict, vistas: dict[str, str]) -> dict[str, froz
     return visibilidad
 
 
+def _validar_se_ve(config: dict) -> dict[str, bool]:
+    """``se_ve_dano`` (opcional): otras formas de responder "¿Se ve el daño en las fotos?".
+
+    En lenguaje llano: la hoja puede traer los textos de un desplegable ("Sí, bien", "No se
+    ve"...) en lugar de "sí" y "no". Esta clave dice a cuál equivale cada uno::
+
+        se_ve_dano:
+          "sí": ["Sí, bien", "Solo en alguna vista"]
+          "no": ["No se ve"]
+
+    Solo admite las claves "sí" (o "si") y "no", cada una con una lista de textos no vacíos. Los
+    textos se guardan normalizados (como los compara ``leer_se_ve``) y ninguno puede estar en las
+    dos ni coincidir con la respuesta básica contraria ("no" en la lista de "sí"). Sin la clave
+    (o vacía) devuelve ``{}``: solo valen "no", "sí" y vacío.
+    """
+    crudo = config.get("se_ve_dano")
+    if crudo is None:
+        return {}
+    if not isinstance(crudo, dict):
+        raise _error('se_ve_dano: debe ser un diccionario con las claves "sí" y "no"')
+    alias: dict[str, bool] = {}
+    for respuesta, textos in crudo.items():
+        clave = normalizar(respuesta) if isinstance(respuesta, str) else None
+        if clave not in RESPUESTAS_SE_VE:
+            raise _error(
+                f"se_ve_dano: clave '{respuesta}' no válida (usa sí o no, entre comillas: "
+                "sin ellas YAML lee no como False)"
+            )
+        valor = RESPUESTAS_SE_VE[clave]
+        if not isinstance(textos, list) or not textos:
+            raise _error(f"se_ve_dano: '{respuesta}' necesita una lista de textos")
+        for texto in textos:
+            normalizado = normalizar(texto) if isinstance(texto, str) else ""
+            if not normalizado:
+                raise _error(f"se_ve_dano: '{respuesta}' tiene un texto vacío")
+            previo = alias.get(normalizado, RESPUESTAS_SE_VE.get(normalizado))
+            if previo is not None and previo != valor:
+                raise _error(
+                    f"se_ve_dano: el texto '{normalizado}' es a la vez 'sí' y 'no'"
+                    if normalizado not in RESPUESTAS_SE_VE
+                    else f"se_ve_dano: el texto '{normalizado}' no puede significar lo contrario"
+                )
+            alias[normalizado] = valor
+    return alias
+
+
 def validar_reglas(config: dict) -> Reglas:
     """Comprueba las reglas de etiquetado del YAML (sin mirar el disco) y las devuelve listas.
 
@@ -491,6 +540,7 @@ def validar_reglas(config: dict) -> Reglas:
     if faltan:
         raise _error(f"faltan grupos en por_estado o en recuentos: {', '.join(faltan)}")
     visibilidad = _validar_visibilidad(config, vistas)
+    se_ve_alias = _validar_se_ve(config)
 
     crudo = _diccionario(config, "no_se_ve")
     grupo, sin_defecto = crudo.get("grupo"), crudo.get("sin_defecto")
@@ -530,6 +580,7 @@ def validar_reglas(config: dict) -> Reglas:
         visibilidad=visibilidad,
         no_se_ve_grupo=grupo,
         no_se_ve_sin_defecto=sin_defecto,
+        se_ve_alias=se_ve_alias,
         patron_lechuga=patron_lechuga,
         patron_nombre=patron_nombre,
     )
@@ -687,7 +738,7 @@ def filas_de_hoja(
       error);
     - la variedad, si viene, tiene que coincidir con la del prefijo de la lechuga;
     - los recuentos se leen con ``leer_recuento`` (vacío = desconocido) y "¿Se ve el daño?" con
-      ``leer_se_ve``;
+      ``leer_se_ve``, con los alias de ``se_ve_dano`` si el YAML los tiene;
     - una lechuga no puede tener dos filas del mismo estado.
 
     Los errores nombran la fila de Excel y la columna para poder corregirlos en la hoja.
@@ -734,7 +785,7 @@ def filas_de_hoja(
                 problemas.append(f"'{reglas.columnas[columna]}': {error}")
         se_ve = None
         try:
-            se_ve = leer_se_ve(cruda["se_ve_dano"])
+            se_ve = leer_se_ve(cruda["se_ve_dano"], reglas.se_ve_alias)
         except ValueError as error:
             problemas.append(f"'{reglas.columnas['se_ve_dano']}': {error}")
         if problemas:

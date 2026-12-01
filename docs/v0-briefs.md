@@ -241,6 +241,25 @@ En `groups` aparecen los seis grupos, en el orden de `GROUPS`; el ejemplo muestr
 
 **Antes de hacer commit:** comprobar que el notebook sigue sin salidas ni rutas ni datos personales. Si se abre y se ejecuta en Colab y se vuelve a guardar, borrar las salidas (*Clear All Outputs*); la prueba lo comprueba.
 
+## Tarea v1-06: ingesta de la tanda 1 real
+
+**Rama:** `v1/06-ingesta-tanda1-real`
+
+**Entrega** (implementada)
+- La hoja real de la tanda 1 responde a «¿Se ve el daño en las fotos?» con los textos de un desplegable, que el lector no entendía. Por decisión del autor, la hoja no se toca: los textos van como alias en la clave opcional nueva `se_ve_dano` de `configs/datasets/propio_tanda1.yaml`. «Sí, bien» y «Solo en alguna vista» equivalen a sí, y «No se ve» a no.
+- `src/data/hoja_captura.py`: `leer_se_ve(valor, alias=None)`. «no», «sí» y vacío valen siempre (`RESPUESTAS_SE_VE`). Los alias se comparan con `normalizar`, así que no importan mayúsculas, tildes ni signos. Un texto desconocido sigue siendo un error, y el mensaje lista los textos aceptados.
+- `src/data/propio.py`: `_validar_se_ve` y el campo `Reglas.se_ve_alias`. Solo se admiten las claves «sí» (o «si») y «no», cada una con una lista de textos no vacíos. Es un error que un texto esté en las dos o que signifique lo contrario de una respuesta básica (por ejemplo, «No» en la lista de «sí»). Una clave `no` sin comillas también da error, porque YAML la lee como `False`. Sin la clave, el comportamiento es el de antes, y el piloto no cambia.
+- El CSV de excepciones (`data/raw/propio/excepciones_tanda1.csv`, fuera del repositorio) lo ha sustituido el autor: el recuento de hojas amarillas tiene prioridad sobre `WILTING`, que solo queda en LI-005 48h, y `ROT_DECAY` va en 48h, 96h y 168h de LI-005 y LB-005.
+
+**Limitación** (decisión del autor): «Solo en alguna vista» se lee como sí. La etiqueta de `daño_fisico` es por toma, así que en alguna de las vistas de esa toma el daño puede no verse aunque la foto lleve el defecto. Marcarlo vista a vista (con la columna `vista` del CSV de excepciones) queda como mejora futura.
+
+**Resultado de la ingesta** (`--comprobar` y después la ingesta real)
+- Sin errores: 168 fotos de 6 lechugas, 42 tomas completas de 4 vistas y 7 excepciones. Ninguna foto sin fila y ninguna fila sin fotos. La subcarpeta `_revision/` se ignora con un aviso.
+- Salida global de referencia por toma (las vistas se combinan con `combinar_toma` y después se aplica `aggregate`, como en `src/pipeline/lechuga.py`): 8 ACCEPT, 24 REVIEW y 10 NON-CONFORMING. Las cuatro tomas con estado 4 salen ACCEPT. Por foto no sale ninguna ACCEPT, porque cada vista deja `corte` o `daño_fisico` en NO_VISIBLE.
+- Idempotencia: una segunda ejecución de la ingesta real no cambia ni `data/metadata.csv` ni ninguno de los 169 archivos de `data/processed/propio_tanda1`. Las filas de otras fuentes y sesiones no cambian.
+
+**Pruebas:** `leer_se_ve` con alias y sin ellos; los alias del YAML de la tanda 1 (el piloto no tiene ninguno); ocho formas no válidas de `se_ve_dano`; una ingesta sintética con los tres textos de la hoja real («No se ve» oculta `daño_fisico`, y «Solo en alguna vista» y «Sí, bien» lo dejan como está); y la misma hoja sin alias da error.
+
 ---
 
 ## Registro de experimentos
