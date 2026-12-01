@@ -186,10 +186,20 @@ def _hilos_torch() -> int | None:
         return None
 
 
-def entorno_evaluacion(dispositivo: str, raiz: Path = RAIZ) -> dict:
-    """Entorno de la ejecución: el de ``get_env`` más versiones de paquetes y hilos de PyTorch."""
-    env = get_env("localizacion", dispositivo, raiz=raiz)
-    env["paquetes"] = versiones_paquetes((*PAQUETES_ENTORNO, "pycocotools"))
+def entorno_evaluacion(
+    dispositivo: str,
+    raiz: Path = RAIZ,
+    *,
+    nombre: str = "localizacion",
+    paquetes_extra: Sequence[str] = ("pycocotools",),
+) -> dict:
+    """Entorno de la ejecución: el de ``get_env`` más versiones de paquetes y hilos de PyTorch.
+
+    ``nombre`` va en la clave ``detector`` de ``get_env`` (qué evaluación es) y ``paquetes_extra``
+    se suman a ``PAQUETES_ENTORNO``. También lo usa el pipeline por lechuga (v2-03).
+    """
+    env = get_env(nombre, dispositivo, raiz=raiz)
+    env["paquetes"] = versiones_paquetes((*PAQUETES_ENTORNO, *paquetes_extra))
     env["hilos_torch"] = _hilos_torch()
     return env
 
