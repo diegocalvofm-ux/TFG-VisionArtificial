@@ -260,6 +260,97 @@ En `groups` aparecen los seis grupos, en el orden de `GROUPS`; el ejemplo muestr
 
 **Pruebas:** `leer_se_ve` con alias y sin ellos; los alias del YAML de la tanda 1 (el piloto no tiene ninguno); ocho formas no válidas de `se_ve_dano`; una ingesta sintética con los tres textos de la hoja real («No se ve» oculta `daño_fisico`, y «Solo en alguna vista» y «Sí, bien» lo dejan como está); y la misma hoja sin alias da error.
 
+## Tarea v2-04: validación cruzada por lechuga
+
+**Rama:** `v2/04-validacion-cruzada`
+
+**Objetivo.** Hay 10 lechugas propias (LI-001 a LI-005 y LB-001 a LB-005). Una partición fija deja muy pocas para medir, así que se usa validación cruzada por lechuga con K=5: cada pliegue deja fuera 1 iceberg y 1 batavia, se entrena con el resto y se predicen las que quedaron fuera. Así cada lechuga la predice un modelo que no la vio, y las 42 tomas de la tanda 1 se pueden comparar directamente con exp005.
+
+**Dataset `etapa2_v2`** (`configs/datasets/etapa2_v2.yaml`, `src/data/dataset_etapa2.py`)
+- Es igual que etapa2_v1 salvo en la fuente propia, que ahora tiene `sesiones: {piloto: ..., tanda1: ...}` y `particion: cv`. La forma v1 (`imagenes` + `sesion`, en `train`) sigue valiendo, pero mezclar las dos formas es un error. `particion` solo admite `train` o `cv`.
+- `candidatos_propio` cruza cada sesión con sus filas de `metadata.csv`. Un `image_id` que aparece en dos sesiones es un error. Los `recorte_id` se numeran por `image_id`. La partición nueva `cv` (`PARTICION_CV`) la admite `validar_recortes`, y el informe solo la cuenta si alguna fuente la usa, así que el informe de v1 no cambia.
+- **Duplicados** (propuesta aprobada por el autor). Una foto propia `cv` nunca se quita. Si una propia tiene copias públicas, se quitan las públicas, de cualquier partición. Cada una se apunta en `informe.json → duplicados.propias_con_publicas` y el informe da un aviso. Dos propias de **lechugas distintas** que son duplicadas dan **error** con sus `recorte_id` y sus lechugas, porque podrían caer en pliegues distintos. Entre propias de la misma lechuga solo se informa. Los grupos de etapa2_v1 (`propio_000057/61` y `59/63`) son de LI-001, en las vistas C y G de los estados 0 y 24h, así que no dan error. Fuera de `cv`, la regla de prioridad no cambia.
+- `leer_recortes` da error con filas `cv` salvo que se le pase `admitir_cv=True`. El entrenamiento normal no las descarta en silencio, sino que pide `--cv-lechuga`.
+
+**Entrenamiento** (`configs/train/etapa2_effb0_cv.yaml`, `src/train/etapa2/`)
+- `python -m src.train.etapa2 --config configs/train/etapa2_effb0_cv.yaml --exp-id <id> --cv-lechuga [K] [--copiar-a DIR] [--smoke]`.
+  - Sin número, K sale de `validacion_cruzada.k` (5).
+  - El YAML es el de exp004 con `etapa2_v2`, 15 épocas fijas y la sección opcional `validacion_cruzada` (`k`, `metadata`, `valid_informativa`, `pipeline`, `entradas`, `smoke_pliegues` y `smoke_tomas`), validada con el mismo rigor que el resto. El YAML de v1 sigue valiendo.
+- `cv.py` (sin torch):
+  - `repartir_lechugas`: dentro de cada variedad baraja con la semilla y reparte una a una entre los pliegues, sin reiniciar entre variedades. Con 5 + 5 lechugas y K=5 sale 1 de cada variedad por pliegue.
+  - **Estratificación por ROT_DECAY** (petición del autor, antes del commit): las lechugas con algún `ROT_DECAY` en `daño_bio` de `metadata.csv` (`lechugas_con_rot`, ahora LI-005 y LB-005) van a pliegues distintos.
+    - Dentro de cada variedad se colocan primero en el hueco cuyo pliegue tenga menos ROT_DECAY; si hay empate, decide la semilla.
+    - El resto va como antes. Sin lechugas con ROT_DECAY, el reparto es idéntico al anterior.
+    - Se mantiene 1 iceberg + 1 batavia por pliegue, y el reparto es determinista.
+    - `folds.json` guarda `lechugas_rot_decay`. Si hay más lechugas con ROT_DECAY que pliegues, avisa en `avisos`.
+    - Con los datos reales y la semilla 42 quedan LI-005 con LB-004 y LB-005 con LI-004, sin avisos.
+  - `crear_folds` y `validar_folds`.
+  - `tabla_pliegue`: las propias de prueba salen del train, el resto de propias pasa a `train` y las públicas conservan su partición.
+  - `comprobar_sin_fuga` compara contra **el train del pliegue**, por `image_id` y por lechuga, y una coincidencia da error.
+  - `preparar_estado`:
+    - escribe `folds.json` y `huellas.json` (sha256 de la config canónica con K y smoke, de `folds.json` y de `recortes.csv`);
+    - al reanudar lee `folds.json` en vez de recalcularlo y para si K o alguna huella no coincide, diciendo cuál;
+    - el marcador `HECHO.json` lleva el sha256 de cada archivo y se escribe lo último en `copiar_pliegue`;
+    - `pliegue_hecho` comprueba esos sha;
+    - `apartar` renombra a `.descartado-N` sin borrar.
+- `entrenar.py`:
+  - `preparar_datos` se parte en lectura y `preparar_desde_tabla`. En CV, el sobremuestreo x5 y los pesos de clase salen solo del train del pliegue, y valid no es obligatorio.
+  - `ejecutar` usa `entrenar_en_carpeta`, que admite `seleccion="ultimo"`. En ese modo solo hay `ultimo.pt`, no se escribe `mejor.pt`, no se recarga nada y valid (yssp/phs) se calcula cada época solo para vigilar (`valid_informativa`). El scheduler es el coseno fijo de siempre, que no depende de valid.
+  - El comportamiento v1 no cambia.
+- `cv_ejecutar.py` (cambio sobre el brief: el plan ponía `ejecutar_cv` en `entrenar.py`; va en un módulo aparte para no alargarlo). Hace, en orden:
+  1. Prepara el estado, en `--copiar-a/<exp-id>` o, sin esa opción, en `runs/<exp-id>`.
+  2. **Comprobación previa**, sin modelos: las tomas de todas las lechugas de `folds.json` (62 con los datos actuales) tienen que estar en `entradas`, y sus fotos tener fila en `metadata.csv` y al revés. Si no, error.
+  3. Para cada pliegue sin marcador:
+     - datos del pliegue, fuga y entrenamiento con el último punto;
+     - predicción de sus lechugas de prueba;
+     - copia al estado y marcador. Un destino a medias se renombra antes de copiar.
+  4. Unión.
+  - El detector se carga una vez por proceso.
+  - Un `exp-id` que ya existe se reanuda.
+  - `--smoke` hace solo `smoke_pliegues` pliegues con `smoke_tomas` tomas, junta lo hecho y lo avisa.
+
+**Predicción de las propias de prueba** (`src/pipeline/prueba_cv.py`)
+- Reutiliza `procesar_toma` de la v2-03 sin cambios, con las mismas fotos sin procesar que exp005 (`data/raw/propio/piloto/piloto_jpg` y `data/raw/propio/tanda1`, decisión aprobada), `mejor_deteccion`, `recortar` y JPEG 95 en memoria.
+- `config_para_pliegue` toma `configs/eval/pipeline_lechuga.yaml` y solo cambia los pesos (el `ultimo.pt` del pliegue), el dispositivo, la medición (1 pasada sin calentamiento) y `fuga_recortes=None`. La fuga contra `etapa2_v1` no aplica en CV, y el resumen lo dice: `"fuga": {"contra": "train del pliegue", ...}`.
+- Las tomas con alguna vista menos (LB-001 estado 4, sin cenital) se combinan sin error.
+- Escribe `predicciones_foto.csv` y `predicciones_toma.csv` con la columna `pliegue`, sin mosaicos.
+- La prueba de recorte idéntico (`tests/pipeline/test_config_lechuga.py`) compara ahora el pipeline con etapa2_v1 y con etapa2_v2.
+
+**Unión y métricas** (`src/train/etapa2/cv_metricas.py`)
+- `juntar_pliegues` da error si una lechuga sale en un pliegue que no la tenía en prueba, si falta o si una toma está repetida.
+- Con `metricas_grupos` y `metricas_global` de la v2-03 calcula, sobre **todas** las lechugas, **por sesión** (`tanda1`: 42 tomas, comparables con exp005) y **por variedad**:
+  - las métricas por grupo, por foto y por toma;
+  - la matriz 3x3 de la salida global por toma;
+  - las tomas que **rebajan** o **suben** la gravedad.
+- También da el resumen por lechuga y `daño_bio` en yssp/phs test por pliegue, con su media y su desviación muestral.
+- Salida en el estado: `resumen_cv.json`, `tabla_cv.md` y las predicciones unidas.
+
+**Notebook** `notebooks/04_cv_etapa2.ipynb`: mismas celdas que el 03, más la descompresión de `propio_crudas.zip` y la copia de `metadata.csv`. Una sola celda lanza la CV con `--cv-lechuga K --copiar-a <Drive>/runs`. La reanudación la hace Python: basta volver a ejecutar la celda. El smoke va a `<EXP_ID>_smoke`.
+
+**Pruebas** (sin modelos ni fotos reales):
+- Reparto:
+  - ninguna lechuga en dos pliegues ni sin pliegue;
+  - la semilla fija da siempre el mismo reparto;
+  - 1 iceberg + 1 batavia por pliegue;
+  - las lechugas con ROT_DECAY nunca comparten pliegue, con varias semillas y K; con 5 + 5 (1 de cada variedad con ROT_DECAY) y K=5 se cumplen las dos condiciones; sin ROT_DECAY el reparto no cambia; hay aviso cuando no se puede;
+  - K no válido da error.
+- Pliegues y datos:
+  - un pliegue nunca entrena con sus lechugas de prueba;
+  - la fuga se comprueba contra el train del pliegue;
+  - los pesos por clase salen solo del train del pliegue: una clase que solo tiene LI-001 queda con peso 0 en su pliegue;
+  - se guarda el último punto, no el mejor (con el criterio de valid forzado a bajar).
+- Unión: la de las predicciones y sus errores; las métricas por subconjunto, que coinciden con las calculadas a mano; las rebajas y subidas; y la media de `daño_bio`.
+- Reanudación:
+  - un pliegue completo se salta y uno a medias se repite;
+  - `folds.json` se reutiliza;
+  - un hash distinto o un K distinto da error;
+  - si la copia falla a mitad, no se escribe el marcador;
+  - un destino a medias se renombra.
+- La comprobación previa.
+- El dataset v2: sesiones, `image_id` repetido entre sesiones, `particion` y las reglas de duplicados.
+- La config.
+- El notebook.
+
 ---
 
 ## Registro de experimentos

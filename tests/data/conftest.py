@@ -527,6 +527,11 @@ def propio_etapa2(tmp_path):
     otra sesión, que no deben entrar) y unos pesos falsos en ``<tmp>/runs/pesos.pth``. Devuelve el
     bloque ``propio`` del YAML de la etapa 2. ``sin_fila`` y ``sin_foto`` dejan una foto sin su
     fila o una fila sin su foto.
+
+    Para varias sesiones (v2-04): ``sesion`` y ``carpeta`` cambian la sesión y la carpeta
+    (``data/processed/<carpeta>``); con ``anadir=True`` las filas se añaden a las de una llamada
+    anterior; ``semilla`` es la primera semilla de las imágenes (cámbiala para que las fotos de
+    dos llamadas no sean iguales y no cuenten como duplicadas).
     """
     import cv2
     import pandas as pd
@@ -540,14 +545,19 @@ def propio_etapa2(tmp_path):
         sin_foto: tuple[str, ...] = (),
         ancho: int = 160,
         alto: int = 120,
+        sesion: str = "piloto",
+        carpeta: str = "propio_piloto",
+        anadir: bool = False,
+        semilla: int = 100,
     ) -> dict:
-        carpeta = tmp_path / "data" / "processed" / "propio_piloto"
+        nombre_carpeta = carpeta
+        carpeta = tmp_path / "data" / "processed" / nombre_carpeta
         carpeta.mkdir(parents=True, exist_ok=True)
         (carpeta / "informe.json").write_text("{}", encoding="utf-8")
         filas = []
         for n, image_id in enumerate(image_ids):
             if image_id not in sin_foto:
-                correcto, datos = cv2.imencode(".jpg", _imagen_suave(100 + n, ancho, alto))
+                correcto, datos = cv2.imencode(".jpg", _imagen_suave(semilla + n, ancho, alto))
                 assert correcto
                 (carpeta / f"{image_id}.jpg").write_bytes(datos.tobytes())
             if image_id in sin_fila:
@@ -561,26 +571,30 @@ def propio_etapa2(tmp_path):
                 etiqueta_original="tal como viene",
                 lechuga_id=image_id.split("_")[0],
                 vista=_VISTA_DE_LETRA[image_id[-1]],
-                sesion="piloto",
+                sesion=sesion,
                 salida_global="REVIEW",
                 archivo_original=f"{image_id}.jpg",
             )
             filas.append(fila)
         extra = []
-        if filas:  # filas que no deben entrar: otra fuente y otra sesión de la misma fuente
+        if filas and not anadir:  # filas que no deben entrar: otra fuente y otra sesión
             extra = [
                 dict(filas[0], image_id="svodk_0001", fuente="svodk"),
                 dict(filas[0], image_id="LB-009_0_C", sesion="otra"),
             ]
         tabla = pd.DataFrame([*filas, *extra], columns=list(METADATA_COLUMNS))
+        if anadir:
+            anterior = pd.read_csv(tmp_path / "data" / "metadata.csv", dtype=str,
+                                   keep_default_na=False, encoding="utf-8")  # fmt: skip
+            tabla = pd.concat([anterior, tabla], ignore_index=True)
         tabla.to_csv(tmp_path / "data" / "metadata.csv", index=False, encoding="utf-8")
         (tmp_path / "runs").mkdir(exist_ok=True)
         (tmp_path / "runs" / "pesos.pth").write_bytes(b"pesos falsos")
         return {
             "tipo": "propio",
-            "imagenes": "data/processed/propio_piloto",
+            "imagenes": f"data/processed/{nombre_carpeta}",
             "metadata": "data/metadata.csv",
-            "sesion": "piloto",
+            "sesion": sesion,
             "detector": {"pesos": "runs/pesos.pth", "umbral": 0.5, "dispositivo": "cpu"},
             "control_lado_px": 64,
         }

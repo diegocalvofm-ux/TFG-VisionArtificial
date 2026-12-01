@@ -195,3 +195,77 @@ def test_a_diccionario_con_reparto_lo_escribe_por_particion(escribir_config):
 def test_un_archivo_que_no_existe_da_file_not_found(tmp_path):
     with pytest.raises(FileNotFoundError):
         cargar_config_etapa2(tmp_path / "no_existe.yaml")
+
+
+# --- v2-04: sección opcional validacion_cruzada -------------------------------------------
+
+YAML_CV = RAIZ / "configs" / "train" / "etapa2_effb0_cv.yaml"
+CV_VALIDA = {
+    "k": 5,
+    "metadata": "data/metadata.csv",
+    "valid_informativa": True,
+    "pipeline": "configs/eval/pipeline_lechuga.yaml",
+    "entradas": ["data/raw/propio/piloto/piloto_jpg", "data/raw/propio/tanda1"],
+    "smoke_pliegues": 1,
+    "smoke_tomas": 2,
+}
+
+
+def test_sin_validacion_cruzada_la_seccion_es_none(escribir_config):
+    config = cargar_config_etapa2(escribir_config())
+    assert config.validacion_cruzada is None
+    assert "validacion_cruzada" not in config.a_diccionario()
+
+
+def test_validacion_cruzada_se_lee_y_vuelve_al_diccionario(escribir_config):
+    config = cargar_config_etapa2(escribir_config({"validacion_cruzada": dict(CV_VALIDA)}))
+    cv = config.validacion_cruzada
+
+    assert cv.k == 5 and cv.valid_informativa is True
+    assert cv.metadata == "data/metadata.csv"
+    assert cv.pipeline == "configs/eval/pipeline_lechuga.yaml"
+    assert cv.entradas == ("data/raw/propio/piloto/piloto_jpg", "data/raw/propio/tanda1")
+    assert (cv.smoke_pliegues, cv.smoke_tomas) == (1, 2)
+    assert config.a_diccionario()["validacion_cruzada"] == CV_VALIDA
+
+
+@pytest.mark.parametrize("clave", sorted(CV_VALIDA))
+def test_validacion_cruzada_sin_una_clave_da_error(escribir_config, clave):
+    seccion = {k: v for k, v in CV_VALIDA.items() if k != clave}
+    with pytest.raises(ValueError, match=f"validacion_cruzada.{clave}"):
+        cargar_config_etapa2(escribir_config({"validacion_cruzada": seccion}))
+
+
+def test_validacion_cruzada_con_una_errata_da_error(escribir_config):
+    seccion = {**CV_VALIDA, "valid_informatva": True}
+    with pytest.raises(ValueError, match="validacion_cruzada.valid_informatva"):
+        cargar_config_etapa2(escribir_config({"validacion_cruzada": seccion}))
+
+
+@pytest.mark.parametrize(
+    "clave, valor",
+    [("k", 1), ("k", "5"), ("valid_informativa", "sí"), ("metadata", "C:/datos/metadata.csv"),
+     ("entradas", []), ("entradas", "data/raw"), ("entradas", ["/abs/tanda1"]),
+     ("smoke_pliegues", 0), ("smoke_tomas", 0)],
+)  # fmt: skip
+def test_validacion_cruzada_con_un_valor_no_valido_da_error(escribir_config, clave, valor):
+    seccion = {**CV_VALIDA, clave: valor}
+    with pytest.raises(ValueError, match=f"validacion_cruzada.{clave}"):
+        cargar_config_etapa2(escribir_config({"validacion_cruzada": seccion}))
+
+
+def test_el_yaml_cv_del_repositorio_tiene_lo_acordado():
+    config = cargar_config_etapa2(YAML_CV)
+    normal = cargar_config_etapa2(YAML_REPO)
+
+    assert config.dataset == "data/processed/etapa2_v2"
+    assert config.epocas == 15  # épocas fijas: se usa el último punto
+    assert config.sobremuestreo_propio == 5
+    cv = config.validacion_cruzada
+    assert cv.k == 5 and cv.valid_informativa is True
+    assert cv.pipeline == "configs/eval/pipeline_lechuga.yaml"
+    assert cv.entradas == ("data/raw/propio/piloto/piloto_jpg", "data/raw/propio/tanda1")
+    # El resto, igual que el entrenamiento de exp004.
+    for campo in ("arquitectura", "resolucion", "dropout", "batch_size", "lr_extractor",
+                  "lr_cabezas", "pesos_clase", "aumentos", "semilla"):  # fmt: skip
+        assert getattr(config, campo) == getattr(normal, campo), campo

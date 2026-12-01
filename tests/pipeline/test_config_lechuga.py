@@ -33,17 +33,20 @@ def test_el_yaml_real_carga():
     assert (RAIZ / config.tabla_salida).is_file()
 
 
-def test_detector_y_recorte_coinciden_con_el_dataset_de_la_etapa2():
-    # El recorte del pipeline tiene que ser el mismo con el que se entrenó el clasificador.
+@pytest.mark.parametrize("version", ["etapa2_v1.yaml", "etapa2_v2.yaml"])
+def test_detector_y_recorte_coinciden_con_el_dataset_de_la_etapa2(version):
+    # El recorte del pipeline tiene que ser el mismo con el que se entrenó el clasificador: el de
+    # exp004 (v1) y el de la validación cruzada (v2), que usa este YAML para predecir las propias.
     config = cargar_config_pipeline(YAML_REAL)
-    dataset = load_config(YAML_DATASET)
+    dataset = load_config(YAML_DATASET.with_name(version))
     detector = dataset["fuentes"]["propio"]["detector"]
     assert config.detector_pesos == detector["pesos"]
     assert config.detector_umbral == detector["umbral"]
     assert config.recorte_margen == dataset["recorte"]["margen"]
     assert config.recorte_lado_px == dataset["recorte"]["lado_px"]
     assert config.recorte_calidad_jpeg == dataset["recorte"]["calidad_jpeg"]
-    assert config.fuga_recortes == f"{dataset['salida']}/recortes.csv"
+    if version == "etapa2_v1.yaml":  # la fuga contra recortes.csv es solo de exp004/exp005
+        assert config.fuga_recortes == f"{dataset['salida']}/recortes.csv"
 
 
 def test_a_diccionario_tiene_la_forma_del_yaml(tmp_path):

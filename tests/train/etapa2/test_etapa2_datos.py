@@ -244,3 +244,24 @@ def test_recuentos_por_particion_fuente_grupo_y_etiqueta(tabla):
     assert cuentas["valid"]["yssp"]["recortes"] == 4
     assert cuentas["test"]["phs"]["etiquetas"]["corte"][NO_VISIBLE] == 4
     assert "propio" not in cuentas["valid"]  # una fuente sin filas en una partición no aparece
+
+
+# --- v2-04: filas propias sin partición fija ---------------------------------------------
+
+
+def _con_cv(fabricas) -> list[dict]:
+    filas = fabricas.filas()
+    for fila in filas:
+        if fila["fuente"] == "propio":
+            fila["particion"] = "cv"
+    return filas
+
+
+def test_leer_recortes_con_filas_cv_da_error_salvo_en_validacion_cruzada(dataset_sintetico,
+                                                                          fabricas):  # fmt: skip
+    carpeta = dataset_sintetico(filas=_con_cv(fabricas))
+    with pytest.raises(ValueError, match="--cv-lechuga"):
+        leer_recortes(carpeta)
+
+    tabla, _ = leer_recortes(carpeta, admitir_cv=True)
+    assert set(tabla.loc[tabla["fuente"] == "propio", "particion"]) == {"cv"}
