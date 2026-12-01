@@ -22,12 +22,14 @@ from src.data.dataset_etapa2 import (
     cargar_config,
     construir_dataset,
     formatear_informe,
+    mejor_deteccion,
     validar_recortes,
 )
 from src.data.schema import GROUPS, NO_VISIBLE
 from src.evaluation.aggregate import aggregate
 from src.experimentos.privacidad import contiene_ruta_absoluta
 from src.pipeline.imagenes import leer_imagen
+from src.pipeline.types import Detection
 
 RAIZ_REPO = Path(__file__).resolve().parents[2]
 TABLA = load_config(RAIZ_REPO / "configs" / "salida_global.yaml")
@@ -720,3 +722,24 @@ def test_comprobar_no_escribe_ni_carga_el_detector(
     assert informe["duplicados"] is None  # sin píxeles no se pueden buscar
     assert informe["totales"] == {"train": 4, "valid": 1, "test": 0}  # candidatos, sin duplicados
     assert "comprobar" in formatear_informe(informe)
+
+
+# --- mejor_deteccion (también la usa el pipeline por lechuga, v2-03) -----------------------
+
+
+def test_mejor_deteccion_toma_la_primera_por_encima_del_umbral():
+    detecciones = [Detection((5, 5, 20, 20), 0.5), Detection((10, 10, 50, 40), 0.9),
+                   Detection((0, 0, 30, 30), 0.7)]  # fmt: skip
+    # Llegan ordenadas por confianza en la realidad; aquí no, para ver que se toma la primera
+    # válida: la de 0,5 no vale (hace falta MAYOR que el umbral).
+    assert mejor_deteccion(detecciones, 0.5, 100, 80) == Detection((10, 10, 50, 40), 0.9)
+
+
+def test_mejor_deteccion_corta_al_borde_y_descarta_las_cajas_sin_area():
+    detecciones = [Detection((120, 10, 150, 40), 0.95), Detection((-5, -3, 60, 90), 0.8)]
+    assert mejor_deteccion(detecciones, 0.5, 100, 80) == Detection((0, 0, 60, 80), 0.8)
+
+
+def test_mejor_deteccion_sin_ninguna_valida_da_none():
+    assert mejor_deteccion([], 0.5, 100, 80) is None
+    assert mejor_deteccion([Detection((0, 0, 10, 10), 0.4)], 0.5, 100, 80) is None

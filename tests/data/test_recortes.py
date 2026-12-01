@@ -15,6 +15,7 @@ from src.data.recortes import (
     huellas,
     motivo_caja_rara,
     pares_cercanos,
+    recortar,
     redimensionar_lado_mayor,
     se_sale_en_parte,
 )
@@ -203,3 +204,28 @@ def test_agrupar_une_cadenas_y_deja_fuera_los_sueltos():
     pares = [(0, 2, 1), (2, 5, 3), (3, 4, 0)]
     assert agrupar(7, pares) == [[0, 2, 5], [3, 4]]
     assert agrupar(3, []) == []
+
+
+# --- Recorte completo (caja + margen + lado mayor) ----------------------------------------
+
+
+def test_recortar_amplia_corta_y_redimensiona_como_la_v2_01():
+    imagen = _imagen_suave(3, ancho=100, alto=80)
+    # Caja 20x30 en (10, 10) con margen 0,10 -> esquinas (8, 7, 32, 43): 24x36 px.
+    recorte = recortar(imagen, (10, 10, 20, 30), 0.10, 72)
+    esperado = redimensionar_lado_mayor(imagen[7:43, 8:32], 72)
+    assert recorte.shape == (72, 48, 3)
+    assert np.array_equal(recorte, esperado)
+
+
+def test_recortar_caja_que_se_sale_se_corta_al_borde():
+    imagen = _imagen_suave(4, ancho=50, alto=40)
+    recorte = recortar(imagen, (30, 20, 40, 40), 0.0, 20)
+    assert recorte.shape == (20, 20, 3)  # (30..50, 20..40): 20x20 tras cortar al borde
+    assert np.array_equal(recorte, imagen[20:40, 30:50])
+
+
+def test_recortar_caja_sin_area_tras_cortar_da_error():
+    imagen = _imagen_suave(5, ancho=50, alto=40)
+    with pytest.raises(ValueError, match="área"):
+        recortar(imagen, (60, 10, 10, 10), 0.0, 20)

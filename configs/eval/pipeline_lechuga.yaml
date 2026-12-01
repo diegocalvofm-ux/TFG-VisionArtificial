@@ -1,0 +1,38 @@
+# Pipeline completo por lechuga: etapa 1 (RF-DETR) + etapa 2 (clasificador de 6 grupos) + decisión.
+#   python -m src.pipeline.lechuga --config configs/eval/pipeline_lechuga.yaml --entrada <carpeta> --exp-id <id> [--max-tomas N]
+# Todos los parámetros salen de aquí (el código no lleva valores fijos). Rutas relativas a la raíz
+# del repositorio. La carpeta --entrada tiene fotos <lechuga>_<estado>_<vista>.jpg sin procesar: se
+# aplica su orientación EXIF al leerlas.
+# AVISO: exp004 se entrenó con TODAS las fotos del piloto. Para medir, usar fotos nuevas (tanda 1);
+# si la entrada comparte fotos o lechugas con el dataset de entrenamiento, resumen.json lo avisa.
+
+# Formato del nombre, letras de las vistas y matriz de visibilidad (grupo -> vistas en que se ve).
+# El de la tanda 1 admite cualquier estado <N>h, así que también lee los nombres del piloto.
+reglas_nombre: configs/datasets/propio_tanda1.yaml
+referencia: data/metadata.csv      # etiquetas de referencia por image_id; null = sin métricas
+tabla_salida: configs/salida_global.yaml
+dispositivo: cpu                   # la latencia se mide en CPU: cpu | cuda
+
+detector:                          # igual que en configs/datasets/etapa2_v1.yaml (una prueba lo comprueba)
+  pesos: runs/exp002-etapa1-rfdert-n/pesos/checkpoint_best_total.pth
+  umbral: 0.5                      # solo valen las detecciones con confianza MAYOR; sin ninguna, imagen entera
+
+recorte:                           # igual que en configs/datasets/etapa2_v1.yaml (una prueba lo comprueba)
+  margen: 0.10                     # fracción del ancho y del alto de la caja que se añade a CADA lado
+  lado_px: 512                     # lado mayor del recorte (sin deformar)
+  calidad_jpeg: 95                 # el recorte pasa por JPEG en memoria, como los de entrenamiento; null = no
+
+clasificador:
+  pesos: runs/exp004-etapa2-effb0/pesos/mejor.pt   # copiado desde Drive (no se versiona)
+
+fuga:                              # aviso si la entrada comparte fotos o lechugas con el entrenamiento
+  recortes: data/processed/etapa2_v1/recortes.csv  # null = no se comprueba
+  fuente: propio                   # filas de recortes.csv que se miran
+
+medicion:
+  repeticiones: 1                  # pasadas medidas por foto (se guarda su mediana)
+  calentamiento: 1                 # pasadas previas que no se miden
+
+salida:
+  carpeta: runs                    # cada ejecución va a runs/<exp-id>/
+  mosaico_lado_px: 1600            # ancho de la imagen de resumen de cada toma

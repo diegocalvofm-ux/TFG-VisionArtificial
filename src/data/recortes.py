@@ -93,6 +93,22 @@ def redimensionar_lado_mayor(imagen: np.ndarray, lado: int) -> np.ndarray:
     return cv2.resize(imagen, nuevo, interpolation=interpolacion)
 
 
+def recortar(imagen: np.ndarray, caja: Sequence[float], margen: float, lado: int) -> np.ndarray:
+    """Recorte de una caja COCO con su margen, cortado a la imagen y con lado mayor ``lado``.
+
+    En lenguaje llano: es el recorte completo de la etapa 2, igual en el dataset (v2-01) y en el
+    pipeline por lechuga (v2-03): ``ampliar_caja`` añade el margen y corta en los bordes, se
+    recorta y ``redimensionar_lado_mayor`` lo lleva a ``lado`` píxeles sin deformarlo.
+
+    Error: ``ValueError`` si la caja, ya cortada a la imagen, no tiene área.
+    """
+    alto, ancho = imagen.shape[:2]
+    x1, y1, x2, y2 = ampliar_caja(caja, margen, ancho, alto)
+    if x2 <= x1 or y2 <= y1:
+        raise ValueError(f"La caja {tuple(caja)} no tiene área dentro de la imagen {ancho}x{alto}")
+    return redimensionar_lado_mayor(imagen[y1:y2, x1:x2], lado)
+
+
 # --- Huellas -------------------------------------------------------------------------------
 
 

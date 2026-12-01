@@ -59,7 +59,7 @@ from src.data.recortes import (
     huellas,
     motivo_caja_rara,
     pares_cercanos,
-    redimensionar_lado_mayor,
+    recortar,
     se_sale_en_parte,
 )
 from src.data.schema import GLOBAL_LEVELS, GROUPS, NO_VISIBLE, VISTAS, is_blank
@@ -808,6 +808,25 @@ def _guardar_control(
     guardar_imagen(ruta, dibujada)
 
 
+def mejor_deteccion(
+    detecciones: list[Detection], umbral: float, ancho: int, alto: int
+) -> Detection | None:
+    """La caja que se recorta: la primera detección válida, o ``None`` si no hay ninguna.
+
+    En lenguaje llano: solo vale una detección con confianza MAYOR que ``umbral`` y que, cortada
+    a los bordes de la imagen, siga teniendo área. Las detecciones llegan ordenadas de mayor a
+    menor confianza (``predictor_rfdetr``), así que la primera válida es la de mayor confianza.
+    La devuelta ya está cortada a la imagen. La usan el dataset (v2-01) y el pipeline (v2-03).
+    """
+    for deteccion in detecciones:
+        x1, y1, x2, y2 = deteccion.box
+        x1, x2 = max(0, x1), min(ancho, x2)
+        y1, y2 = max(0, y1), min(alto, y2)
+        if deteccion.score > umbral and x2 > x1 and y2 > y1:
+            return Detection(box=(x1, y1, x2, y2), score=deteccion.score)
+    return None
+
+
 def _detectar(
     candidato: Candidato,
     imagen: np.ndarray,
@@ -826,15 +845,8 @@ def _detectar(
     """
     alto, ancho = imagen.shape[:2]
     image_id = Path(candidato.ruta).stem
-    validas = []
-    for deteccion in predecir(imagen):
-        x1, y1, x2, y2 = deteccion.box
-        x1, x2 = max(0, x1), min(ancho, x2)
-        y1, y2 = max(0, y1), min(alto, y2)
-        if deteccion.score > fuente.detector.umbral and x2 > x1 and y2 > y1:
-            validas.append(Detection(box=(x1, y1, x2, y2), score=deteccion.score))
     resumen["fotos"] += 1
-    mejor = validas[0] if validas else None
+    mejor = mejor_deteccion(predecir(imagen), fuente.detector.umbral, ancho, alto)
     if mejor is not None:
         x1, y1, x2, y2 = mejor.box
         candidato.caja = (x1, y1, x2 - x1, y2 - y1)
@@ -905,8 +917,8 @@ def materializar(
                     ))  # fmt: skip
                 continue
             for candidato in grupo:
-                x1, y1, x2, y2 = ampliar_caja(candidato.caja, config.recorte.margen, ancho, alto)
-                recorte = redimensionar_lado_mayor(imagen[y1:y2, x1:x2], config.recorte.lado_px)
+                recorte = recortar(imagen, candidato.caja, config.recorte.margen,
+                                   config.recorte.lado_px)  # fmt: skip
                 candidato.huellas = huellas(recorte, config.duplicados.giros_y_espejos)
                 guardar_imagen(carpeta / "imagenes" / f"{candidato.recorte_id}.jpg", recorte,
                                calidad_jpeg=config.recorte.calidad_jpeg)  # fmt: skip
