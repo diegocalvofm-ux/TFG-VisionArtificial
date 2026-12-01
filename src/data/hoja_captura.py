@@ -120,17 +120,27 @@ def leer_recuento(valor, palabras: dict[str, int]) -> int | None:
     )
 
 
-def leer_se_ve(valor) -> bool | None:
+# Respuestas básicas de "¿Se ve el daño?", ya normalizadas; valen siempre, con alias o sin ellos.
+RESPUESTAS_SE_VE = {"no": False, "si": True}
+
+
+def leer_se_ve(valor, alias: dict[str, bool] | None = None) -> bool | None:
     """Respuesta de la columna "¿Se ve el daño en las fotos?": ``False`` (no), ``True`` (sí) o
-    ``None`` (vacía). Cualquier otro texto lanza ``ValueError``."""
+    ``None`` (vacía).
+
+    En lenguaje llano: siempre se aceptan "no" y "sí". ``alias`` añade otras formas de decirlo
+    (texto normalizado -> respuesta), p. ej. los textos de un desplegable de la hoja ("No se ve",
+    "Sí, bien"); salen de la clave ``se_ve_dano`` del YAML. Se comparan con ``normalizar``, así
+    que no importan mayúsculas, tildes ni signos. Cualquier otro texto lanza ``ValueError``.
+    """
     if is_blank(valor):
         return None
     clave = normalizar(texto_celda(valor))
-    if clave == "no":
-        return False
-    if clave == "si":
-        return True
-    raise ValueError(f"valor '{valor}' no reconocido (usa no, sí o vacío)")
+    validas = {**RESPUESTAS_SE_VE, **(alias or {})}
+    if clave in validas:
+        return validas[clave]
+    otros = "".join(f", '{texto}'" for texto in (alias or {}))
+    raise ValueError(f"valor '{valor}' no reconocido (usa no, sí o vacío{otros})")
 
 
 def es_no_hecha(celdas) -> bool:
