@@ -260,6 +260,40 @@ En `groups` aparecen los seis grupos, en el orden de `GROUPS`; el ejemplo muestr
 
 **Pruebas:** `leer_se_ve` con alias y sin ellos; los alias del YAML de la tanda 1 (el piloto no tiene ninguno); ocho formas no válidas de `se_ve_dano`; una ingesta sintética con los tres textos de la hoja real («No se ve» oculta `daño_fisico`, y «Solo en alguna vista» y «Sí, bien» lo dejan como está); y la misma hoja sin alias da error.
 
+## Tarea v1-07: fotos repetidas en el envejecimiento
+
+**Rama:** `v1/07-fotos-repetidas`
+
+**Problema** (comprobado)
+- En `data/raw/propio/tanda1`, las cuatro vistas de LI-005 y LB-005 son el mismo archivo en 48h, 96h y 168h: 8 grupos de 3 copias según el MD5.
+- `_revision/96h/plan.csv` y `_revision/168h/plan.csv` apuntan a los originales de la carpeta 48h (`IMG_3928`–`IMG_3935`). En el historial de órdenes se ve que `renombreFotos.py` se ejecutó con `--origen ...\diarias\48h` y `--estado 96h` y `--estado 168h`.
+- Al convertir en memoria los 32 HEIC salen 32 MD5 distintos. Las 24 fotos repetidas coinciden byte a byte con los de 48h. Las de 24h y 48h están bien. Hay que rehacer las 16 fotos de 96h y 168h.
+- El script no lo frenó por tres motivos: no relacionaba `--origen` con `--estado`, buscaba con `rglob` y, antes de copiar, solo miraba si ya existía el nombre de salida, no el contenido.
+
+**Entrega** (implementada)
+- `scripts/renombreFotos.py`:
+  - `huella` calcula el MD5 de unos bytes, el mismo que da `Get-FileHash -Algorithm MD5`.
+  - `contenido_salida` devuelve los bytes que se escribirán. Un JPG va tal cual. Un HEIC se gira con `exif_transpose` y se convierte a JPEG con calidad 95 en memoria. La copia escribe esos mismos bytes; en los JPG se conserva la fecha del archivo con `copystat`, como antes con `copy2`.
+  - `comprobar_carpeta_estado`: si la carpeta de `--origen` se llama `<N>h` y no coincide con `--estado` (o no hay `--estado`), da error y no hace nada. Con otro nombre de carpeta no comprueba nada.
+  - En modo `--estado` solo se leen las fotos sueltas de `--origen`. Si alguna subcarpeta tiene imágenes, da error (`subcarpetas_con_fotos`). La tanda 1 sin `--estado` sigue buscando en subcarpetas, como antes.
+  - `comprobar_repetidas` se ejecuta antes de crear `_revision`, así que también funciona sin `--aplicar`. Da error si dos originales del lote dan la misma foto, o si una salida ya está en el destino con otro nombre; el mensaje nombra cada pareja. Si coincide con el mismo nombre, solo informa («N de 8 ya copiadas e idénticas»): así se puede revisar otra vez una toma ya copiada para comprobarla.
+  - `plan.csv` tiene una columna nueva, `md5`, con la huella de cada salida.
+- `src/data/propio.py`: `fotos_repetidas(carpeta, fotos)`. Calcula el MD5 de cada archivo crudo y devuelve un error por cada grupo de archivos idénticos, con su lechuga, estado y vista. Dos `image_id` nunca pueden tener los mismos bytes, tampoco dos vistas de la misma toma (decisión del autor). Se llama en `ingerir()` justo después de `leer_fotos` y sigue el camino de error que ya existía: un único `ValueError`, sin escribir nada, también con `--comprobar`. Solo detecta copias exactas; las casi iguales las busca la etapa 2 con dHash.
+- `tests/data/conftest.py`: el fixture `ingesta_sintetica` escribía todas las fotos con los mismos bytes. Ahora cada foto lleva su nombre en un comentario JPEG. Los píxeles no cambian, y la ingesta quita los comentarios, así que las fotos procesadas son iguales que antes.
+
+**Resultado:** `python -m src.data.ingesta_propia --config configs/datasets/propio_tanda1.yaml --comprobar` sobre los datos actuales falla con los 8 grupos y no escribe nada.
+
+**Pendiente** (lo hace el autor; nada de esto toca el código):
+- apartar las 16 fotos malas sin borrarlas;
+- rehacer 96h y 168h desde `originales_tanda1/diarias/<N>h`, revisando los mosaicos antes de `--aplicar`;
+- regenerar la ingesta de la tanda 1, `data/processed/etapa2_v2` y los ZIP de Colab.
+
+Las etiquetas de `metadata.csv` no cambian, porque salen de la hoja y de las excepciones, no de la imagen. Aun así, el autor debe confirmar, viendo las fotos buenas, las excepciones y los recuentos de 96h y 168h. exp005 y exp006 usaron los datos erróneos; las repeticiones serán exp007 (pipeline) y exp008 (CV).
+
+**Pruebas:**
+- script: carpeta de otro estado; carpeta del mismo estado o sin código; el incidente reproducido (misma carpeta con 48h y después con 96h da error, con `--aplicar` y sin él, y no se copia nada); originales idénticos; subcarpetas con `--estado`; dos estados desde carpetas distintas sin hashes repetidos y con `md5` correcto en `plan.csv`; revisar otra vez un estado ya copiado.
+- ingesta: copia en otra toma y en la misma toma, con `--comprobar` y sin él (el error lista solo los archivos repetidos y no escribe nada), y `fotos_repetidas` hace un error por grupo.
+
 ## Tarea v2-04: validación cruzada por lechuga
 
 **Rama:** `v2/04-validacion-cruzada`

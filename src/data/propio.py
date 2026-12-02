@@ -21,6 +21,7 @@ textos que no se entienden...) se juntan en un único mensaje y entonces no se e
 archivo. Las reglas de etiquetado viven en el YAML: este código solo las aplica.
 """
 
+import hashlib
 import io
 import json
 import re
@@ -724,6 +725,31 @@ def leer_fotos(carpeta: str | Path, reglas: Reglas) -> tuple[list[Foto], list[st
     return fotos, errores
 
 
+def fotos_repetidas(carpeta: str | Path, fotos: list[Foto]) -> list[str]:
+    """Errores por fotos que son el mismo archivo con distinto nombre (mismo MD5).
+
+    En lenguaje llano: dos ``image_id`` nunca pueden tener los mismos bytes, ni en tomas
+    distintas ni en dos vistas de la misma toma. Si los tienen, es un fallo al copiar o
+    renombrar. En la tanda 1, las fotos de 96h y 168h salieron de la carpeta de 48h. Se calcula
+    el MD5 de cada archivo crudo (el mismo que da ``Get-FileHash -Algorithm MD5``) y se devuelve
+    un error por grupo de archivos idénticos, con cada archivo y su lechuga, estado y vista.
+    Solo detecta copias exactas; las fotos casi iguales las busca la etapa 2 con dHash.
+    """
+    carpeta = Path(carpeta)
+    por_huella = defaultdict(list)
+    for foto in fotos:
+        por_huella[hashlib.md5((carpeta / foto.nombre).read_bytes()).hexdigest()].append(foto)
+    errores = []
+    for huella, grupo in sorted(por_huella.items(), key=lambda par: par[1][0].nombre):
+        if len(grupo) > 1:
+            detalle = ", ".join(f"{f.nombre} ({f.lechuga}, {f.estado}, {f.letra})" for f in grupo)
+            errores.append(
+                f"misma foto (md5 {huella[:10]}) en {len(grupo)} archivos: {detalle}. Rehaz "
+                "esas fotos desde los originales"
+            )
+    return errores
+
+
 def filas_de_hoja(
     crudas: list[dict], reglas: Reglas
 ) -> tuple[list[FilaHoja], list[dict], list[str]]:
@@ -1294,7 +1320,8 @@ def ingerir(
 
     En lenguaje llano, en este orden:
 
-    1. lee el YAML, las fotos, la hoja y (si las hay) las excepciones, y los cruza; un CSV de
+    1. lee el YAML, las fotos (y comprueba que no haya dos archivos idénticos con distinto
+       nombre, ``fotos_repetidas``), la hoja y (si las hay) las excepciones, y los cruza; un CSV de
        excepciones que el YAML nombra pero no existe, o una subcarpeta ``_xxx`` de las fotos,
        solo dan un aviso;
     2. si hay errores, los junta en un único ``ValueError`` y no escribe nada;
@@ -1320,6 +1347,7 @@ def ingerir(
         if es_carpeta_ignorada(ruta)
     ]
     fotos, errores = leer_fotos(config.fotos, reglas)
+    errores += fotos_repetidas(config.fotos, fotos)
     try:
         crudas = leer_hoja(config.hoja, config.hoja_nombre, reglas.columnas)
     except ValueError as error:  # sin la hoja o sin su cabecera no hay nada que cruzar

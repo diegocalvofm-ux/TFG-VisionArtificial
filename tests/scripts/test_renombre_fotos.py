@@ -4,6 +4,7 @@ Todas usan imágenes sintéticas (JPEG pequeños de un color) creadas en una car
 nunca se leen fotos reales.
 """
 import csv
+import hashlib
 from datetime import datetime, timedelta
 
 import pytest
@@ -27,20 +28,31 @@ def _foto(ruta, color=(0, 128, 0), fecha=None):
     return ruta
 
 
-def _tomas(carpeta, numeros, con_fecha=True):
+def _tomas(carpeta, numeros, con_fecha=True, tono=0):
     """Crea una foto IMG_<n>.JPG por número. Con fecha, la primera de la lista es la más
-    reciente: así el orden por EXIF es el inverso al del número del nombre."""
+    reciente: así el orden por EXIF es el inverso al del número del nombre. ``tono`` cambia el
+    color de todas: dos llamadas con tonos distintos dan fotos distintas (dos días distintos)."""
     carpeta.mkdir(parents=True, exist_ok=True)
     base = datetime(2026, 11, 26, 10, 0, 0)
     rutas = []
     for i, n in enumerate(numeros):
         fecha = base - timedelta(minutes=i) if con_fecha else None
-        rutas.append(_foto(carpeta / f"IMG_{n}.JPG", color=(i * 30, 100, 50), fecha=fecha))
+        color = (i * 30, 100, 50 + tono)
+        rutas.append(_foto(carpeta / f"IMG_{n}.JPG", color=color, fecha=fecha))
     return rutas
 
 
 def _bytes(rutas):
     return {r: r.read_bytes() for r in rutas}
+
+
+def _md5(ruta):
+    return hashlib.md5(ruta.read_bytes()).hexdigest()
+
+
+def _plan(destino, estado):
+    with open(destino / "_revision" / estado / "plan.csv", encoding="utf-8", newline="") as fh:
+        return list(csv.DictReader(fh))
 
 
 def test_secuencia_envejecimiento_da_las_8_vistas_en_orden(tmp_path):
@@ -149,3 +161,100 @@ def test_convierte_heic_a_jpg(tmp_path):
     with Image.open(salida) as img:
         assert img.format == "JPEG"
     assert heic.read_bytes() == original
+
+
+# --- Fotos repetidas (incidente de la tanda 1: 96h y 168h copiadas desde la carpeta 48h) -----
+
+
+@pytest.mark.parametrize("carpeta, estado", [("48h", "96h"), ("96h", "48h"), ("48h", None)])
+def test_carpeta_de_otro_estado_da_error(tmp_path, carpeta, estado):
+    origen, destino = tmp_path / "diarias" / carpeta, tmp_path / "destino"
+    _tomas(origen, range(1, 9))
+    argumentos = ["--origen", str(origen), "--destino", str(destino), "--aplicar"]
+    if estado:
+        argumentos += ["--estado", estado]
+
+    with pytest.raises(SystemExit, match=f"se llama {carpeta}"):
+        rf.main(argumentos)
+
+    assert not destino.exists()
+
+
+@pytest.mark.parametrize("carpeta", ["96h", "fotos"])
+def test_carpeta_del_mismo_estado_o_sin_codigo_funciona(tmp_path, carpeta):
+    origen, destino = tmp_path / carpeta, tmp_path / "destino"
+    _tomas(origen, range(1, 9))
+
+    rf.main(["--origen", str(origen), "--destino", str(destino), "--estado", "96h", "--aplicar"])
+
+    assert len(list(destino.glob("*_96h_*.jpg"))) == 8
+
+
+@pytest.mark.parametrize("aplicar", [True, False])
+def test_mismo_origen_en_otro_estado_da_error_y_no_copia(tmp_path, aplicar):
+    # Lo que pasó en la tanda 1: se cambia --estado pero no --origen.
+    origen, destino = tmp_path / "origen", tmp_path / "destino"
+    fotos = _tomas(origen, range(1, 9))
+    originales = _bytes(fotos)
+    rf.main(["--origen", str(origen), "--destino", str(destino), "--estado", "48h", "--aplicar"])
+    argumentos = ["--origen", str(origen), "--destino", str(destino), "--estado", "96h"]
+
+    with pytest.raises(SystemExit) as error:
+        rf.main(argumentos + (["--aplicar"] if aplicar else []))
+
+    mensaje = str(error.value)
+    for vista in "CFGB":
+        for lechuga in ("LI-005", "LB-005"):
+            assert f"{lechuga}_96h_{vista}.jpg" in mensaje
+            assert f"{lechuga}_48h_{vista}.jpg" in mensaje
+    assert list(destino.glob("*_96h_*.jpg")) == []
+    assert not (destino / "_revision" / "96h").exists()
+    assert _bytes(fotos) == originales
+
+
+def test_dos_originales_identicos_da_error(tmp_path):
+    origen, destino = tmp_path / "origen", tmp_path / "destino"
+    fotos = _tomas(origen, range(1, 9), con_fecha=False)
+    fotos[5].write_bytes(fotos[2].read_bytes())  # IMG_6 es una copia de IMG_3
+
+    with pytest.raises(SystemExit, match=r"(?s)IMG_3\.JPG.*IMG_6\.JPG"):
+        rf.main(["--origen", str(origen), "--destino", str(destino), "--estado", "72h"])
+
+    assert not destino.exists()
+
+
+def test_estado_con_subcarpetas_da_error(tmp_path):
+    # Con --estado solo se leen las fotos sueltas de --origen: nunca se mezclan subcarpetas.
+    origen, destino = tmp_path / "origen", tmp_path / "destino"
+    _tomas(origen, range(1, 5))
+    _tomas(origen / "otra_toma", range(5, 9), tono=100)
+
+    with pytest.raises(SystemExit, match="otra_toma"):
+        rf.main(["--origen", str(origen), "--destino", str(destino), "--estado", "72h"])
+
+    assert not destino.exists()
+
+
+def test_estados_con_origen_distinto_no_repiten_hash_y_plan_lleva_md5(tmp_path):
+    destino = tmp_path / "destino"
+    for estado, tono in (("24h", 0), ("48h", 100)):
+        _tomas(tmp_path / estado, range(1, 9), tono=tono)
+        rf.main(["--origen", str(tmp_path / estado), "--destino", str(destino),
+                 "--estado", estado, "--aplicar"])
+
+    huellas = [_md5(p) for p in destino.glob("*.jpg")]
+    assert len(huellas) == 16 and len(set(huellas)) == 16
+    for estado in ("24h", "48h"):
+        for fila in _plan(destino, estado):
+            assert fila["md5"] == _md5(destino / fila["nuevo"])
+
+
+def test_revisar_un_estado_ya_copiado_lo_da_por_identico(tmp_path, capsys):
+    origen, destino = tmp_path / "origen", tmp_path / "destino"
+    _tomas(origen, range(1, 9))
+    rf.main(["--origen", str(origen), "--destino", str(destino), "--estado", "72h", "--aplicar"])
+    capsys.readouterr()
+
+    rf.main(["--origen", str(origen), "--destino", str(destino), "--estado", "72h"])
+
+    assert "8 de 8 ya copiadas e idénticas" in capsys.readouterr().out
