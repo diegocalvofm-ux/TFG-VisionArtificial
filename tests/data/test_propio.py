@@ -345,6 +345,54 @@ def test_foto_sin_fila_da_error_que_la_nombra_y_no_escribe_nada(
     assert not (tmp_path / "processed" / "propio").exists()
 
 
+@pytest.mark.parametrize("comprobar", [False, True])
+@pytest.mark.parametrize(
+    "copia", ["LI-001_3_C.jpg", "LI-001_0_F.jpg"], ids=["otra_toma", "misma_toma"]
+)
+def test_misma_foto_en_dos_image_id_da_error_que_las_lista(
+    ingesta_sintetica, fila_hoja, tmp_path, copia, comprobar
+):
+    # Caso real de la tanda 1: las fotos de 96h y 168h eran copias de las de 48h. Dos image_id
+    # nunca pueden tener los mismos bytes, ni en tomas distintas ni en vistas de la misma toma.
+    ruta = ingesta_sintetica(
+        [*_cuatro("LI-001", "0"), *_cuatro("LI-001", "3")],
+        [fila_hoja("LI-001", "0"), fila_hoja("LI-001", "3")],
+    )
+    fotos = tmp_path / "raw" / "fotos"
+    (fotos / copia).write_bytes((fotos / "LI-001_0_C.jpg").read_bytes())
+    csv = _escribir_metadata(tmp_path, [_fila_publica("giovi_0001")])
+    antes = csv.read_bytes()
+
+    with pytest.raises(ValueError) as error:
+        _ingerir(ruta, tmp_path, comprobar=comprobar)
+
+    mensaje = str(error.value)
+    assert "misma foto" in mensaje
+    assert "LI-001_0_C.jpg" in mensaje and copia in mensaje
+    otras = {*_cuatro("LI-001", "0"), *_cuatro("LI-001", "3")} - {"LI-001_0_C.jpg", copia}
+    assert not any(nombre in mensaje for nombre in otras)
+    assert csv.read_bytes() == antes
+    assert not (tmp_path / "processed" / "propio").exists()
+
+
+def test_fotos_repetidas_hace_un_error_por_grupo(tmp_path, jpg_sintetico):
+    from src.data import propio
+
+    jpg_sintetico(tmp_path / "LI-001_0_C.jpg", comentario=b"a")
+    jpg_sintetico(tmp_path / "LI-001_0_F.jpg", comentario=b"b")
+    for copia in ("LI-001_24h_C.jpg", "LI-001_48h_C.jpg"):
+        (tmp_path / copia).write_bytes((tmp_path / "LI-001_0_C.jpg").read_bytes())
+    fotos, _ = leer_fotos(tmp_path, REGLAS)
+
+    errores = propio.fotos_repetidas(tmp_path, fotos)
+
+    assert len(errores) == 1
+    for nombre in ("LI-001_0_C.jpg", "LI-001_24h_C.jpg", "LI-001_48h_C.jpg"):
+        assert nombre in errores[0]
+    assert "LI-001_0_F.jpg" not in errores[0]
+    assert propio.fotos_repetidas(tmp_path, [f for f in fotos if f.estado == "0"]) == []
+
+
 def test_foto_de_una_fila_con_guiones_es_foto_sin_fila(ingesta_sintetica, fila_hoja, tmp_path):
     ruta = ingesta_sintetica(
         _cuatro("LB-001", "2"),

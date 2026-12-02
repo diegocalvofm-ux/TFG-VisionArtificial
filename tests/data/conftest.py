@@ -367,7 +367,10 @@ def ingesta_sintetica(tmp_path):
     ) -> Path:
         crudo = f"raw/{subcarpeta}" if subcarpeta else "raw"
         for nombre in fotos:
-            _escribir_jpg(tmp_path / crudo / "fotos" / nombre)
+            # El nombre va en un comentario (COM): los píxeles son iguales en todas, pero los
+            # bytes no, porque la ingesta da error si dos fotos son el mismo archivo. La ingesta
+            # quita los comentarios, así que las fotos procesadas no cambian.
+            _escribir_jpg(tmp_path / crudo / "fotos" / nombre, comentario=nombre.encode("utf-8"))
         (tmp_path / crudo / "fotos").mkdir(parents=True, exist_ok=True)
         _escribir_hoja(tmp_path / crudo / "hoja.xlsx", filas, **(hoja or {}))
 
