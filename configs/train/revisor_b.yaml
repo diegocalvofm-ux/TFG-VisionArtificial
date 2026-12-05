@@ -1,0 +1,59 @@
+# Revisor B (v3-02): detector de anomalías PatchCore (Roth et al., CVPR 2022), escrito en el
+# propio código (sin Anomalib) y evaluado con la validación cruzada por lechuga de exp008.
+#   python -m src.train.revisor_b.cv --config configs/train/revisor_b.yaml --exp-id <id> [--extractor N] [--smoke]
+# Aprende solo lo "normal": las fotos propias SANAS (hojas_ext, color, daño_fisico y daño_bio en OK
+# o NO_VISIBLE; corte y recorte no cuentan) de las vistas C, F y G del train de cada pliegue, con
+# un banco de memoria por pliegue y tipo de lechuga (variedad de metadata.csv).
+# Red de seguridad: si marca una toma como anómala y exp008 dijo ACCEPT, pasa a REVIEW. Nunca baja
+# la gravedad.
+
+extractores:                     # nombre corto -> modelo de timm (licencia leída de su pretrained_cfg)
+  wrn50:
+    timm: wide_resnet50_2.tv_in1k             # bsd-3-clause; los pesos de torchvision del artículo
+    capas: [2, 3]                # layer2 y layer3 (índices de forward_intermediates), como el artículo
+    lado: 224                    # lado del cuadrado de entrada; múltiplo de 16 (la reducción de layer3)
+  dinov2_s14:
+    timm: vit_small_patch14_dinov2.lvd142m    # apache-2.0; el mismo del revisor A
+    capas: [11]                  # último bloque: tokens de parche (sin CLS ni registros)
+    lado: 224                    # múltiplo de 14 (rejilla de 16 x 16 parches)
+extractor: wrn50                 # el que usa cv por defecto (--extractor lo cambia)
+
+extraccion:
+  batch_size: 16
+  dispositivo: auto              # cuda si hay GPU, si no cpu
+
+patchcore:
+  vecindario: 3                  # agregación local p x p (3 x 3 en el artículo); impar
+  coreset_proporcion: 0.10       # fracción de parches que se queda en el banco (10 % en el artículo)
+  coreset_dim_proyeccion: 128    # proyección aleatoria para acelerar el coreset; null = sin proyectar
+  lote_distancias: 4096          # parches de consulta por lote al buscar el vecino más cercano
+
+umbral:
+  percentil: 95                  # percentil de las puntuaciones de las sanas dejando una lechuga fuera
+
+mapas:
+  sigma: 4                       # suavizado gaussiano del mapa de calor (solo para dibujar); 0 = sin
+  fotos_mosaico: 12              # fotos del mosaico de mapas de calor (aciertos y errores)
+
+semilla: 42                      # semilla del coreset (punto inicial y proyección)
+
+datos:
+  dataset: data/processed/etapa2_v2   # recortes de las fotos del train (los mismos que exp008)
+  fuente_propia: propio
+
+exp008:
+  carpeta: runs/exp008-repeticion     # predicciones_toma.csv y predicciones_foto.csv que se combinan
+
+salida:
+  carpeta: runs                       # cada ejecución va a runs/<exp_id>/
+
+validacion_cruzada:
+  k: 5
+  folds_de: runs/exp008-repeticion/folds.json   # el reparto de exp008; null = repartir con la semilla
+  metadata: data/metadata.csv
+  pipeline: configs/eval/pipeline_lechuga.yaml  # detector (exp002), umbral, recorte y JPEG 95 = exp008
+  entradas:                                     # fotos SIN procesar de las lechugas propias
+    - data/raw/propio/piloto/piloto_jpg
+    - data/raw/propio/tanda1
+  smoke_pliegues: 1                             # --smoke: solo los N primeros pliegues...
+  smoke_tomas: 2                                # ...y N tomas de prueba por pliegue

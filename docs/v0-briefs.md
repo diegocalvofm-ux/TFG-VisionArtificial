@@ -461,6 +461,54 @@ Las etiquetas de `metadata.csv` no cambian, porque salen de la hoja y de las exc
 - YAML con errores claros.
 - Salidas sin rutas absolutas.
 
+## Tarea v3-02: revisor B (PatchCore como red de seguridad)
+
+**Rama:** `v3/02-revisor-b`
+
+**Objetivo.** Un detector de anomalías PatchCore (Roth et al., CVPR 2022) escrito en el propio código, **sin Anomalib**, que aprende solo lo "normal" (fotos sanas). Se usa como red de seguridad sobre exp008: si marca una toma como anómala y exp008 dijo ACCEPT, la toma pasa a REVIEW. Nunca baja la gravedad. Se evalúa con el mismo `runs/exp008-repeticion/folds.json` y con las fotos de prueba por el mismo pipeline (`procesar_toma` con RF-DETR de exp002).
+
+**Datos normales** (`datos.py`)
+- Por pliegue y tipo de lechuga (variedad de `metadata.csv`: iceberg o batavia), solo fotos propias del train del pliegue y solo vistas C, F y G.
+- Sana = `hojas_ext`, `color`, `daño_fisico` y `daño_bio` en OK o NO_VISIBLE. `corte` y `recorte` no cuentan. La etiqueta OK de cada grupo es la primera de `GROUPS` en `schema.py`.
+- Medido antes de implementar: 77 fotos sanas C/F/G de 185. En el train de cada pliegue hay siempre 4 lechugas sanas por tipo: iceberg 36–42 fotos y batavia 17–26 (la más pobre, batavia del pliegue 4).
+
+**Extractor** (`configs/train/revisor_b.yaml`, `config.py`, `extractor.py`)
+- Por defecto `wrn50` = `wide_resnet50_2.tv_in1k`, capas layer2 y layer3, 224 px. Licencia **bsd-3-clause** e interpolación bilineal, leídas de su `pretrained_cfg` en timm 1.0.30. Ojo: `wide_resnet50_2` sin etiqueta carga `racm_in1k` (pesos de timm, apache-2.0), no los de torchvision que usa el artículo. Se eligió `tv_in1k` (decisión del autor); `racm_in1k` queda admitido en la tabla.
+- Opción `dinov2_s14` = `vit_small_patch14_dinov2.lvd142m` (apache-2.0), último bloque (tokens de parche), lado múltiplo de 14.
+- Al cargar, se comprueba que la licencia y la interpolación de `pretrained_cfg` son las de `EXTRACTORES_B`, y `prune_intermediate_layers` quita las capas que no se usan.
+- Preprocesado: la `transformacion_extractor` del revisor A (`cuadrar` sin deformar, relleno = color medio, normalización del modelo).
+
+**PatchCore** (`patchcore.py`, solo numpy, y `extractor.py`)
+- Agregación local: `avg_pool2d` 3×3 con paso 1 en cada capa; layer3 reescalada (bilineal) a la rejilla de layer2 y concatenadas: 28×28 parches de 1536 números.
+- Banco por pliegue y tipo con coreset k-center voraz (10 %), sobre una proyección aleatoria gaussiana a 128 dimensiones, con semilla.
+- Puntuación de parche = distancia euclídea al vecino más cercano del banco; de imagen = máximo de parches. Mapa de calor = puntuaciones de parche reescaladas al recorte y suavizadas con σ = 4 (solo para dibujar).
+- **Simplificaciones respecto al artículo:** `cuadrar` a 224 en vez de redimensionar a 256 y recortar el centro; sin la reducción de dimensión a 1024 del código oficial; k-center exacto con un punto inicial en vez de la variante aproximada; sin la reponderación de la puntuación de imagen (ecuación 7, que el código oficial tampoco usa por defecto); un banco por pliegue y tipo; el umbral lo pone este trabajo (el artículo solo da AUROC).
+
+**Umbral** (`umbral.py`)
+- Dentro del train de cada pliegue y tipo, se deja fuera una lechuga cada vez, se construye el banco con las demás, se puntúan sus fotos sanas y el umbral es el percentil 95 de todas esas puntuaciones. Las lechugas de prueba no entran en ningún paso.
+- Con una sola lechuga sana (no pasa con exp008), aviso y se deja fuera una toma cada vez; con una sola toma, error.
+- El banco final tiene 4 lechugas y los del umbral 3: el umbral tiende a ser algo conservador.
+
+**Toma y combinación.** Una toma es anómala si alguna de sus vistas C, F o G supera el umbral. `combinar_salida`: solo ACCEPT + anómala → REVIEW; el resto se queda igual.
+
+**CV** (`python -m src.train.revisor_b.cv --config configs/train/revisor_b.yaml --exp-id <id> [--extractor N] [--smoke]`, `cv.py`)
+- Reutiliza de la v2-04: `leer_recortes`, `variedades_de`, `lechugas_con_rot`, `preparar_estado` con `folds_dados`, `tabla_pliegue`, `comprobar_sin_fuga`, `comprobar_tomas_prueba`, `predecir_pliegue`, el marcador, `juntar_pliegues`, `calcular_resumen_cv` y la fila de la tabla global; del revisor A, `_folds_dados`, `_bloque`, `_validacion_cruzada` y `transformacion_extractor`.
+- Las fotos de prueba pasan por `procesar_toma` con un "clasificador" `CapturaRecortes`, que guarda cada recorte (mismo RF-DETR, recorte y JPEG 95 que exp008) y devuelve una predicción neutra que no se usa. Así no se copia nada del pipeline.
+- Comprobación previa sin modelos: exp008 tiene exactamente las mismas tomas y cada lechuga en el mismo pliegue. La huella de la config incluye la de `predicciones_toma.csv` de exp008.
+- Las características de las fotos sanas se calculan una vez por proceso (extractor fijo, sin fuga); bancos y umbrales, dentro de cada pliegue.
+- Salidas en `runs/<exp_id>/`: `resumen_cv.json`, `tabla_cv.md`, `predicciones_foto.csv` y `predicciones_toma.csv` (con `salida_exp008`, `salida_combinada` y la referencia), `umbrales.json` (umbral, puntuaciones dejando una fuera, banco antes y después del coreset, tiempos), `mapas/mosaico_calor.jpg` (12 fotos repartidas entre VP, FN, FP y VN), `folds.json`, `huellas.json` y, por pliegue, `mapas.npz`, `recortes/` y el marcador `HECHO.json`.
+
+**Métricas y tabla** (`metricas.py`; añadidos del autor)
+- Detección de defecto de aspecto **por toma primero** (métrica principal, `auroc_deteccion_toma`); por foto después, con la nota de que `daño_fisico` por foto no es fiable porque «Solo en alguna vista» se leyó como visible.
+- AUROC por Mann-Whitney sobre la puntuación normalizada (puntuación / umbral, porque cada pliegue y tipo tiene su umbral), y AUROC por pliegue con la cruda; sensibilidad, especificidad y matriz 2×2; desglose por tipo y por defecto (ROT_DECAY, color, hojas_ext, daño_fisico).
+- Las tomas con ROT_DECAY una a una (lechuga, estado, normalizada máxima, anómala).
+- Combinación: la tabla de la salida global de la v2-04 para exp008 sin combinar y combinada (todas, piloto, tanda1 y por tipo) y el **techo** de la regla: tomas ACCEPT de exp008, cuántas tienen referencia REVIEW o NON-CONFORMING (lo que puede arreglar) y cuántas ACCEPT (lo que puede estropear).
+- Se cuentan aparte las tomas con defecto que solo está en la base (B), que el revisor B no puntúa.
+
+**Prueba local (CPU, datos reales):** smoke `exp011-revB-smoke` en 1 min 27 s con la descarga de los pesos (características de las 77 sanas en 10,6 s; bancos de 2 038 y 3 293 parches). Ejecución completa: `exp011-revB-wrn50`.
+
+**Pruebas** (extractor y detector simulados, sin pesos ni datos reales): coreset con tres grupos (un punto de cada uno y cobertura); distancia al vecino con números conocidos; puntuación de imagen = máximo; umbral sin la lechuga que se deja fuera, caso de una lechuga y de una toma; selección de sanas (B fuera, aspecto en OK, NO_VISIBLE y corte/recorte admitidos); la combinación nunca baja la gravedad; AUROC a mano; agregación 3×3; CV de extremo a extremo (ningún banco con lechugas de prueba, toma anómala = alguna vista, reanudación sin cargar modelos, exp008 que no casa, smoke); YAML con errores claros; salidas sin rutas absolutas ni usuario. Una prueba `slow` comprueba la forma 28×28×1536 con la arquitectura real de timm sin pesos.
+
 ---
 
 ## Registro de experimentos
