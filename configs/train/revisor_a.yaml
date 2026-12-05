@@ -1,0 +1,61 @@
+# Revisor A (v3-01): extractor preentrenado CONGELADO + clasificador simple por grupo, evaluado con
+# la validación cruzada por lechuga de la v2-04 (mismo folds.json que exp008, mismas métricas).
+#   python -m src.train.revisor_a.extraer --config configs/train/revisor_a.yaml [--extractor N] [--smoke]
+#   python -m src.train.revisor_a.cv --config configs/train/revisor_a.yaml --exp-id <id> [--extractor N] [--smoke]
+# El extractor no se entrena: los vectores de los recortes se calculan una vez (extraer) y se
+# guardan en extraccion.carpeta. Lo que aprende de los datos (estandarización y clasificador) se
+# ajusta dentro de cada pliegue, solo con su train.
+# PROVISIONAL (decisiones del tutor): una sola etiqueta por grupo mientras no se decida la
+# multietiqueta, y YELLOW_BROWN_LIGHT / YELLOW_BROWN_MAJOR como clases independientes.
+
+extractores:                     # nombre corto -> modelo de timm (licencia de los pesos comprobada)
+  dinov2_s14:
+    timm: vit_small_patch14_dinov2.lvd142m      # apache-2.0 (pretrained_cfg y ficha de Hugging Face)
+    resolucion: null             # null = la del modelo (518 px). Múltiplo de 14. En CPU (16 hilos),
+                                 # medido con --smoke: 3,2 recortes/s ≈ 77 min los 14 626 recortes.
+  siglip2_b16:
+    timm: vit_base_patch16_siglip_224.v2_webli  # apache-2.0 (pretrained_cfg y ficha de Hugging Face)
+    resolucion: null             # null = la del modelo (224 px). Múltiplo de 16. En CPU, medido con
+                                 # --smoke: 9,4 recortes/s ≈ 26 min los 14 626 recortes.
+extractor: dinov2_s14            # el que usa cv por defecto (--extractor lo cambia)
+
+extraccion:
+  batch_size: 32
+  num_workers: 2
+  dispositivo: auto              # cuda si hay GPU, si no cpu
+  carpeta: data/processed/etapa2_v2/caracteristicas   # aquí se guardan los vectores (fuera del repo)
+
+clasificador:
+  tipo: logistica                # logistica | knn
+  estandarizar: true             # StandardScaler ajustado solo con el train de cada pliegue
+  pesos_clase: inv_raiz          # ninguno | inv_raiz | inverso | balanced. inv_raiz = la v2-04 (exp008)
+  logistica:
+    C: 1.0                       # inversa de la regularización: más pequeño = más regularizado
+    max_iter: 2000
+  knn:
+    k_vecinos: 15
+    pesos: uniforme              # uniforme | distancia (el kNN no usa pesos_clase)
+
+semilla: 42
+
+datos:
+  dataset: data/processed/etapa2_v2   # relativa a la raíz; la genera src.data.etapa2 con etapa2_v2.yaml
+  fuente_propia: propio
+  sobremuestreo_propio: 5             # PROVISIONAL, como en la v2-04: x5 solo a las propias del train
+
+salida:
+  carpeta: runs                       # cada ejecución va a runs/<exp_id>/
+
+smoke:
+  recortes_publicos: 200              # extraer --smoke: todas las propias + N públicas (yssp/phs)
+
+validacion_cruzada:
+  k: 5
+  folds_de: runs/exp008-repeticion/folds.json   # el reparto de exp008; null = repartir con la semilla
+  metadata: data/metadata.csv
+  pipeline: configs/eval/pipeline_lechuga.yaml  # detector (exp002), umbral, recorte y JPEG 95 = exp005/exp008
+  entradas:                                     # fotos SIN procesar de las lechugas propias
+    - data/raw/propio/piloto/piloto_jpg
+    - data/raw/propio/tanda1
+  smoke_pliegues: 1                             # --smoke: solo los N primeros pliegues...
+  smoke_tomas: 2                                # ...y N tomas de prueba por pliegue

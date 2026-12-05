@@ -387,6 +387,82 @@ Las etiquetas de `metadata.csv` no cambian, porque salen de la hoja y de las exc
 
 ---
 
+## Tarea v3-01: revisor A (extractor congelado + clasificador simple)
+
+**Rama:** `v3/01-revisor-a`
+
+**Objetivo.** exp008 (EfficientNet-B0 ajustado) generaliza mal con 10 lechugas propias. El revisor A usa un extractor preentrenado y **congelado** que convierte cada recorte en un vector, y encima pone un clasificador simple por grupo. Se evalúa con la **misma** validación cruzada por lechuga de la v2-04: el mismo `folds.json` que exp008 y las mismas métricas por grupo, por foto, por toma y de la salida global. Las fotos de prueba pasan por el mismo pipeline (`procesar_toma`).
+
+**Extractores** (`configs/train/revisor_a.yaml`, `src/train/revisor_a/config.py`)
+- `dinov2_s14` = `vit_small_patch14_dinov2.lvd142m`: 518 px, dimensión 384.
+- `siglip2_b16` = `vit_base_patch16_siglip_224.v2_webli`: 224 px, dimensión 768. Viene en timm 1.0.30.
+- Licencia de los pesos de los dos: **apache-2.0**, según su `pretrained_cfg` y su ficha de Hugging Face.
+- `EXTRACTORES` guarda la licencia, el parche y el lado de cada modelo. `resolucion: null` usa el del modelo; si se da otro valor, tiene que ser múltiplo del parche.
+- Tiempo en CPU (16 hilos), medido con `--smoke`: DINOv2 a 518 px va a 3,2 recortes/s (≈ 77 min para los 14 626 recortes) y SigLIP 2 a 9,4 recortes/s (≈ 26 min). DINOv2 se queda a 518 px (decisión del autor) y la extracción completa se hace en local.
+
+**Extracción** (`python -m src.train.revisor_a.extraer --config configs/train/revisor_a.yaml [--extractor N] [--smoke]`, `extraer.py`)
+- Carga el modelo de timm con `pretrained=True` y `num_classes=0`, en modo `eval` y sin gradientes.
+- Lee `recortes.csv` con `leer_recortes`, que quita las filas sin ningún grupo visible. Así, la caché tiene las filas que se usan, no todas las del CSV (cambio sobre el plan).
+- Preprocesado: `cuadrar` (sin deformar ni cortar, como EfficientNet) con el lado, la interpolación y la media/desv. del modelo, y relleno de su color medio. No hay aumentos. Se descartó el recorte central de timm porque cortaría el tallo.
+- Va por lotes con `DataLoader` y barra `tqdm`, en CPU o GPU.
+- El docstring explica por qué extraer una vez para todos los pliegues no produce fuga.
+
+**Caché** (`cache.py`)
+- Se guarda en `data/processed/etapa2_v2/caracteristicas/` con el nombre `<modelo>_<lado>px[.smoke]`, en tres archivos:
+  - `.npy`: los vectores (float32);
+  - `.csv`: `posicion,recorte_id`;
+  - `.json`: cómo se extrajo, la huella sha256 de `recortes.csv`, `n`, `dim` y `tiempo_extraccion_s`.
+- Diferencias con el enunciado: la huella va en el `.json` y no repetida en cada fila del CSV, y el lado va en el nombre.
+- Al leer, da error si la huella no coincide, si las filas de los archivos no casan o si hay ids repetidos. El `.json` se escribe el último.
+
+**Clasificador** (`clasificador.py`)
+- Por grupo, solo con las filas visibles (NO_VISIBLE fuera). Pasos: `StandardScaler` ajustado con el train del pliegue y después una regresión logística (`C`, `max_iter`) o un kNN con distancia coseno (`k_vecinos`, `pesos`).
+- **Sobremuestreo ×5** de las propias con `indices_por_epoca`, el mismo código que la v2-04. Repetir una fila equivale a darle peso 5 en la logística, el scaler también la cuenta y en el kNN le da 5 votos.
+- **Pesos de clase** (petición del autor): por defecto `inv_raiz`, con la misma función `pesos_por_clase` y contados **después** del sobremuestreo, igual que en la v2-04 (`objetivos["train"][indices]`). Se pasan a la logística como `class_weight` en un diccionario. `balanced` es una opción del YAML y equivale a `inverso`. El kNN no usa pesos de clase y lo avisa.
+- Una clase sin ejemplos en el train del pliegue tiene probabilidad 0 y el aviso de la v2-04. Con una sola clase, el clasificador es constante y avisa. Si un grupo no tiene ninguna fila visible, da error.
+- `predecir_grupos` devuelve lo mismo que `etapa2.modelo.predecir`.
+
+**CV** (`python -m src.train.revisor_a.cv --config configs/train/revisor_a.yaml --exp-id <id> [--extractor N] [--smoke]`, `cv.py`)
+- Reutiliza de la v2-04: `leer_recortes`, `variedades_de`, `lechugas_con_rot`, `preparar_estado`, `tabla_pliegue`, `comprobar_sin_fuga`, `comprobar_tomas_prueba`, `predecir_pliegue`, el marcador y `juntar`.
+- `validacion_cruzada.folds_de` (por defecto `runs/exp008-repeticion/folds.json`): `preparar_estado(folds_dados=...)` usa ese reparto después de `comprobar_folds_dados`, que exige el mismo K, las mismas lechugas y las mismas variedades. Si difiere del que daría la semilla, avisa. Con los datos reales, el contenido es idéntico al de exp008; solo cambian los finales de línea.
+- La huella de la config incluye la del `.npy`: si la caché cambia, una ejecución reanudada se para.
+- Por pliegue:
+  - ajuste con los vectores cacheados de su train;
+  - `daño_bio` en yssp/phs test con `evaluar_conjunto`;
+  - las lechugas de prueba pasan por `procesar_toma` con RF-DETR (exp002, de `configs/eval/pipeline_lechuga.yaml`) y un `ClasificadorEnVivo` (extractor en vivo + clasificadores del pliegue);
+  - coseno de cada foto entre el vector en vivo y el de su recorte en la caché, en `coseno_cache.csv` y en el resumen;
+  - tiempos de ajuste y de predicción.
+- Salidas en `runs/<exp_id>/` en el formato de la v2-04, más la clave `revisor_a` en `resumen_cv.json`: extractor, licencia, caché y tiempo de extracción, clasificador, tiempos y coseno por pliegue.
+- La opción de combinar con EfficientNet se quitó (decisión del autor). `predicciones_foto.csv` de exp008 solo guarda la probabilidad de la etiqueta elegida, así que la combinación será otra tarea.
+
+**Cambios en la v2-04 (compatibles)**
+- `cuadrar`/`Cuadrar` admiten `relleno` e `interpolacion`. Por defecto, el resultado es el mismo que antes, y una prueba lo comprueba.
+- `preparar_estado` admite `folds_dados`.
+- `_juntar` pasa a llamarse `juntar` y admite `extra`.
+
+**Dependencia:** `scikit-learn==1.9.1` (BSD-3-Clause, publicada el 2026-09-10) en `requirements-train.txt`. En local se instaló con un constraints que fija torch: torch 2.14.1 y torchvision 0.29.1 no cambiaron.
+
+**Prueba local (smoke, CPU, datos reales):** con los dos extractores, el pliegue 1 y 2 tomas, el coseno con la caché sale entre 0,997 y 0,9999.
+
+**Pruebas** (extractor simulado, sin pesos ni datos reales):
+- Caché: la huella, el error cuando no coincide, el orden de `recorte_id` y la longitud de los archivos.
+- Extracción: el orden con lotes, el encaje sin cortar y la normalización.
+- Clasificador:
+  - NO_VISIBLE excluido y estandarización solo con el train;
+  - ×5 de las propias;
+  - pesos iguales a los de la v2-04 (`preparar_desde_tabla`) en la tabla sintética, en los tres modos;
+  - `balanced` igual que en sklearn;
+  - clase ausente, clase única y kNN coseno.
+- `folds_dados` y la CV de extremo a extremo:
+  - sin fuga entre pliegues;
+  - salidas aceptadas por `juntar_pliegues`;
+  - coseno y tiempos;
+  - reanudación y caché cambiada.
+- YAML con errores claros.
+- Salidas sin rutas absolutas.
+
+---
+
 ## Registro de experimentos
 
 Sistema para dejar constancia de cada experimento en su nota de Obsidian sin copiar datos a mano. No es una tarea numerada de la v0: sirve para rellenar `exp001` y los experimentos siguientes.

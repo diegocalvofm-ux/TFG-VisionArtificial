@@ -36,3 +36,10 @@ pyDeprecate==0.9.0
 # el constraints; pyyaml, huggingface_hub y safetensors, que Colab ya trae) no se fijan. Los pesos
 # preentrenados (timm/efficientnet_b0.ra_in1k, Apache-2.0) los descarga timm al entrenar.
 timm==1.0.30
+
+# Revisor A (v3-01: extractor congelado + clasificador por grupo): scikit-learn 1.9.1
+# (BSD-3-Clause), publicada el 2026-09-10. Sus dependencias (numpy y scipy, que ya están; joblib,
+# threadpoolctl y narwhals) no se fijan, como las de timm. Los pesos de los extractores
+# (timm/vit_small_patch14_dinov2.lvd142m y timm/vit_base_patch16_siglip_224.v2_webli, Apache-2.0)
+# los descarga timm al extraer.
+scikit-learn==1.9.1

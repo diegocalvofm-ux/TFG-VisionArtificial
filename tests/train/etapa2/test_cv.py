@@ -328,6 +328,56 @@ def test_otro_k_al_reanudar_da_error(tmp_path, recortes):
         _preparar(estado, recortes, k=4)
 
 
+def _otro_reparto() -> dict:
+    """Un folds.json válido pero distinto del que da la semilla 42 (dos pliegues intercambiados)."""
+    folds = crear_folds(VARIEDADES, 5, 42)
+    primero, segundo = folds["pliegues"][0], folds["pliegues"][1]
+    primero["prueba"], segundo["prueba"] = segundo["prueba"], primero["prueba"]
+    primero["train"], segundo["train"] = segundo["train"], primero["train"]
+    return folds
+
+
+def test_con_folds_dados_se_usa_ese_reparto_y_no_se_reparte(tmp_path, recortes, monkeypatch):
+    dados = _otro_reparto()
+
+    def prohibido(*args, **kwargs):
+        raise AssertionError("con folds dados no se reparte")
+
+    monkeypatch.setattr(cv, "repartir_lechugas", prohibido)
+    estado = tmp_path / "estado"
+    folds = preparar_estado(estado, config=CONFIG, k=5, semilla=42, variedades=VARIEDADES,
+                            recortes=recortes, folds_dados=dados)  # fmt: skip
+    assert folds == dados
+    assert json.loads((estado / PLIEGUES_JSON).read_text(encoding="utf-8")) == dados
+    # Al reanudar con los mismos folds dados, se lee el guardado.
+    assert preparar_estado(estado, config=CONFIG, k=5, semilla=42, variedades=VARIEDADES,
+                           recortes=recortes, folds_dados=dados) == dados  # fmt: skip
+
+
+def test_folds_dados_con_otras_lechugas_o_variedades_dan_error(tmp_path, recortes):
+    sin_una = dict(VARIEDADES)
+    del sin_una["LB-005"]
+    with pytest.raises(ValueError, match="LB-005"):
+        cv.comprobar_folds_dados(crear_folds(VARIEDADES, 5, 42), sin_una, 5)
+    cambiada = {**VARIEDADES, "LI-001": "batavia"}
+    with pytest.raises(ValueError, match="LI-001"):
+        cv.comprobar_folds_dados(crear_folds(VARIEDADES, 5, 42), cambiada, 5)
+    with pytest.raises(ValueError, match="K"):
+        cv.comprobar_folds_dados(crear_folds(VARIEDADES, 5, 42), VARIEDADES, 4)
+    with pytest.raises(ValueError, match="LB-005"):
+        preparar_estado(tmp_path / "estado", config=CONFIG, k=5, semilla=42, variedades=sin_una,
+                        recortes=recortes, folds_dados=crear_folds(VARIEDADES, 5, 42))  # fmt: skip
+    assert not (tmp_path / "estado" / PLIEGUES_JSON).exists()
+
+
+def test_al_reanudar_con_otros_folds_dados_da_error(tmp_path, recortes):
+    estado = tmp_path / "estado"
+    _preparar(estado, recortes)  # repartido con la semilla
+    with pytest.raises(ValueError, match="folds"):
+        preparar_estado(estado, config=CONFIG, k=5, semilla=42, variedades=VARIEDADES,
+                        recortes=recortes, folds_dados=_otro_reparto())  # fmt: skip
+
+
 def test_folds_sin_huellas_da_error(tmp_path, recortes):
     estado = tmp_path / "estado"
     _preparar(estado, recortes)
