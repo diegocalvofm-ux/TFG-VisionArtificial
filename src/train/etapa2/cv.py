@@ -243,9 +243,37 @@ def _leer_json(ruta: Path):
     return json.loads(ruta.read_text(encoding="utf-8"))
 
 
+def comprobar_folds_dados(folds: Mapping, variedades: Mapping[str, str], k: int) -> None:
+    """Comprueba que un reparto ya hecho (el ``folds.json`` de otra ejecución) vale para esta.
+
+    En lenguaje llano: tiene que ser un ``folds.json`` bien formado (``validar_folds``), con el
+    mismo K y exactamente las mismas lechugas con la misma variedad que el dataset de ahora. Si
+    no, los pliegues no serían los mismos y la comparación con aquella ejecución no valdría.
+
+    Error (``ValueError``) que nombra las lechugas que sobran, faltan o cambian de variedad.
+    """
+    validar_folds(folds)
+    if folds["k"] != k:
+        raise ValueError(f"El {PLIEGUES_JSON} dado tiene K={folds['k']} y se pide K={k}")
+    dadas = dict(folds["variedad_por_lechuga"])
+    faltan = sorted(set(variedades) - set(dadas))
+    sobran = sorted(set(dadas) - set(variedades))
+    cambian = sorted(x for x in set(dadas) & set(variedades) if dadas[x] != variedades[x])
+    problemas = []
+    if faltan:
+        problemas.append(f"lechugas del dataset que no están en él: {', '.join(faltan)}")
+    if sobran:
+        problemas.append(f"lechugas que no están en el dataset: {', '.join(sobran)}")
+    if cambian:
+        problemas.append(f"lechugas con otra variedad: {', '.join(cambian)}")
+    if problemas:
+        raise ValueError(f"El {PLIEGUES_JSON} dado no corresponde a este dataset: "
+                         + "; ".join(problemas))  # fmt: skip
+
+
 def preparar_estado(estado: Path, *, config: Mapping, k: int, semilla: int,
-                    variedades: Mapping[str, str], recortes: Path,
-                    con_rot: Iterable[str] = ()) -> dict:  # fmt: skip
+                    variedades: Mapping[str, str], recortes: Path, con_rot: Iterable[str] = (),
+                    folds_dados: Mapping | None = None) -> dict:  # fmt: skip
     """Empieza una CV (escribe ``folds.json`` y ``huellas.json``) o comprueba la anterior.
 
     En lenguaje llano:
@@ -254,23 +282,33 @@ def preparar_estado(estado: Path, *, config: Mapping, k: int, semilla: int,
       ver ``repartir_lechugas``), escribe ``folds.json`` y
       después ``huellas.json`` con el sha256 de la config (con K), de ``folds.json`` y de
       ``recortes.csv``.
+    - Con ``folds_dados`` (el ``folds.json`` de otra ejecución, p. ej. exp008) no se reparte: se
+      comprueba con ``comprobar_folds_dados`` y se usa ESE reparto tal cual. Así dos métodos se
+      comparan con exactamente los mismos pliegues.
     - Si ya lo tiene (reanudar): lo LEE (no reparte de nuevo), comprueba que K es el mismo y que
       las tres huellas coinciden con las guardadas. Si algo cambió (otra config, un
       ``folds.json`` tocado a mano, otro dataset), los pliegues hechos no serían comparables con
-      los que faltan: se para con un error que dice cuál.
+      los que faltan: se para con un error que dice cuál. Con ``folds_dados``, además, el
+      guardado tiene que ser igual al dado.
 
     Devuelve el contenido de ``folds.json``.
     """
     ruta_folds, ruta_huellas = estado / PLIEGUES_JSON, estado / HUELLAS_JSON
     actuales = {"config": huella_config({**config, "k": k}), "recortes": huella_archivo(recortes)}
+    dados = None if folds_dados is None else json.loads(json.dumps(folds_dados))  # copia JSON
+    if dados is not None:
+        comprobar_folds_dados(dados, variedades, k)
     if not ruta_folds.is_file():
-        folds = crear_folds(variedades, k, semilla, con_rot)
+        folds = dados if dados is not None else crear_folds(variedades, k, semilla, con_rot)
         _escribir_json(ruta_folds, folds)
         _escribir_json(ruta_huellas, {**actuales, "folds": huella_archivo(ruta_folds)})
         return folds
 
     folds = _leer_json(ruta_folds)
     validar_folds(folds)
+    if dados is not None and folds != dados:
+        raise ValueError(f"{PLIEGUES_JSON} de la ejecución anterior no es el reparto dado "
+                         "(folds_de): usa el mismo o un --exp-id nuevo")  # fmt: skip
     if folds["k"] != k:
         raise ValueError(f"{PLIEGUES_JSON} de la ejecución anterior tiene K={folds['k']} y ahora "
                          f"se pide K={k}: usa el mismo K u otro --exp-id")  # fmt: skip

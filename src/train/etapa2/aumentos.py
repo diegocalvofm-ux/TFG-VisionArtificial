@@ -36,25 +36,31 @@ def a_tensor_rgb(imagen_bgr: np.ndarray) -> torch.Tensor:
     return torch.from_numpy(np.ascontiguousarray(rgb)).permute(2, 0, 1).contiguous()
 
 
-def cuadrar(imagen: torch.Tensor, lado: int) -> torch.Tensor:
+def cuadrar(imagen: torch.Tensor, lado: int, relleno: tuple[int, ...] = COLOR_RELLENO,
+            interpolacion: v2.InterpolationMode = v2.InterpolationMode.BILINEAR,
+            ) -> torch.Tensor:  # fmt: skip
     """Encaja la imagen en un cuadrado de ``lado`` píxeles sin deformarla ni cortarla.
 
     En lenguaje llano: el lado mayor pasa a medir ``lado`` (el otro, en proporción) y lo que falta
     hasta el cuadrado se rellena por igual a los dos lados con el color medio de ImageNet. Así la
     lechuga conserva su forma y no se pierde ningún borde, donde puede estar un defecto (el tallo,
     la base del corte).
+
+    ``relleno`` e ``interpolacion`` existen para otros modelos (revisor A): cada extractor
+    preentrenado usa su propia media (el relleno es ese color, que tras normalizar vale 0) y su
+    interpolación. Por defecto, lo de EfficientNet: media de ImageNet y bilineal con antialias.
     """
     alto, ancho = imagen.shape[-2:]
     if (alto, ancho) != (lado, lado):
         escala = lado / max(alto, ancho)
         nuevo = (max(1, round(alto * escala)), max(1, round(ancho * escala)))
-        imagen = F.resize(imagen, list(nuevo), antialias=True)
+        imagen = F.resize(imagen, list(nuevo), interpolation=interpolacion, antialias=True)
     alto, ancho = imagen.shape[-2:]
     if (alto, ancho) == (lado, lado):
         return imagen
     arriba, izquierda = (lado - alto) // 2, (lado - ancho) // 2
     salida = torch.empty((imagen.shape[0], lado, lado), dtype=imagen.dtype)
-    salida[:] = torch.tensor(COLOR_RELLENO, dtype=imagen.dtype).view(-1, 1, 1)
+    salida[:] = torch.tensor(relleno, dtype=imagen.dtype).view(-1, 1, 1)
     salida[:, arriba : arriba + alto, izquierda : izquierda + ancho] = imagen
     return salida
 
@@ -63,14 +69,18 @@ class Cuadrar:
     """``cuadrar`` como paso de una ``v2.Compose`` (una clase y no una lambda: así se puede
     enviar a los procesos del ``DataLoader`` también en Windows)."""
 
-    def __init__(self, lado: int):
+    def __init__(self, lado: int, relleno: tuple[int, ...] = COLOR_RELLENO,
+                 interpolacion: v2.InterpolationMode = v2.InterpolationMode.BILINEAR):  # fmt: skip
         self.lado = lado
+        self.relleno = tuple(relleno)
+        self.interpolacion = interpolacion
 
     def __call__(self, imagen: torch.Tensor) -> torch.Tensor:
-        return cuadrar(imagen, self.lado)
+        return cuadrar(imagen, self.lado, self.relleno, self.interpolacion)
 
     def __repr__(self) -> str:
-        return f"Cuadrar(lado={self.lado})"
+        return (f"Cuadrar(lado={self.lado}, relleno={self.relleno}, "
+                f"interpolacion={self.interpolacion.value})")  # fmt: skip
 
 
 class Giro90Aleatorio:

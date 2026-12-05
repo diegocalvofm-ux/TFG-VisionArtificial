@@ -93,6 +93,33 @@ def test_cuadrar_una_imagen_alta_rellena_a_los_lados():
     assert salida[:, :, 12:20].eq(50).all()  # 40x10 -> 32x8, centrada en las columnas 12-19
 
 
+def test_cuadrar_admite_otro_relleno_y_otra_interpolacion():
+    """Para otros extractores (revisor A): el relleno con su color medio y su interpolación."""
+    imagen = torch.full((3, 20, 40), 200, dtype=torch.uint8)
+    salida = cuadrar(imagen, 32, relleno=(128, 128, 128),
+                     interpolacion=v2.InterpolationMode.BICUBIC)  # fmt: skip
+    assert salida.shape == (3, 32, 32)
+    assert salida[:, :8, :].eq(128).all() and salida[:, 24:, :].eq(128).all()
+    assert salida[:, 8:24, :].eq(200).all()  # un color plano no cambia con ninguna interpolación
+    # Con los valores por defecto, lo mismo que antes (EfficientNet no cambia).
+    assert torch.equal(cuadrar(imagen, 32), cuadrar(imagen, 32, relleno=COLOR_RELLENO,
+                                                    interpolacion=v2.InterpolationMode.BILINEAR))
+    paso = Cuadrar(32, relleno=(128, 128, 128), interpolacion=v2.InterpolationMode.BICUBIC)
+    assert torch.equal(paso(imagen), salida)
+
+
+def test_cuadrar_por_defecto_da_lo_mismo_que_antes_en_una_imagen_con_detalle():
+    """Referencia: redimensionado bilineal con antialias y relleno de ImageNet (la v2-02)."""
+    from torchvision.transforms.v2 import functional as F
+
+    generador = torch.Generator().manual_seed(0)
+    imagen = torch.randint(0, 256, (3, 30, 50), dtype=torch.uint8, generator=generador)
+    esperado = torch.empty((3, 32, 32), dtype=torch.uint8)
+    esperado[:] = torch.tensor(COLOR_RELLENO, dtype=torch.uint8).view(3, 1, 1)
+    esperado[:, 6:25, :] = F.resize(imagen, [19, 32], antialias=True)
+    assert torch.equal(cuadrar(imagen, 32), esperado)
+
+
 def test_eval_da_un_cuadrado_normalizado_con_imagenet():
     color = (200, 100, 50)
     imagen = torch.tensor(color, dtype=torch.uint8).view(3, 1, 1).expand(3, 30, 50).clone()

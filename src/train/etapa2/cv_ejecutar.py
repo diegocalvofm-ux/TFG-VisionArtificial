@@ -228,9 +228,9 @@ def ejecutar_cv(
         print(f"Pliegue {numero} hecho y copiado en {mostrar(destino, raiz)}", flush=True)
 
     # 5. Unión y métricas.
-    return _juntar(estado, folds, metadata, previa, huellas, exp_id=exp_id, k=k, smoke=smoke,
-                   n_pliegues=len(pliegues), smoke_tomas=opciones.smoke_tomas,
-                   raiz=raiz)  # fmt: skip
+    return juntar(estado, folds, metadata, previa, huellas, exp_id=exp_id, k=k, smoke=smoke,
+                  n_pliegues=len(pliegues), smoke_tomas=opciones.smoke_tomas,
+                  raiz=raiz)  # fmt: skip
 
 
 def _hacer_pliegue(config, pliegue, carpeta, tabla, sin_etiquetas, entradas, reglas, tabla_salida,
@@ -271,10 +271,14 @@ def _hacer_pliegue(config, pliegue, carpeta, tabla, sin_etiquetas, entradas, reg
     _escribir_json(carpeta / "resumen.json", resumen)
 
 
-def _juntar(estado: Path, folds: dict, metadata: pd.DataFrame, previa: dict, huellas: dict, *,
-            exp_id: str, k: int, smoke: bool, n_pliegues: int, smoke_tomas: int,
-            raiz: Path) -> dict:  # fmt: skip
-    """Paso 5: junta los pliegues hechos y escribe el resumen de la CV en el estado."""
+def juntar(estado: Path, folds: dict, metadata: pd.DataFrame, previa: dict, huellas: dict, *,
+           exp_id: str, k: int, smoke: bool, n_pliegues: int, smoke_tomas: int,
+           raiz: Path, extra: dict | None = None) -> dict:  # fmt: skip
+    """Paso 5: junta los pliegues hechos y escribe el resumen de la CV en el estado.
+
+    ``extra`` son claves que se añaden a ``resumen_cv.json`` (el revisor A guarda ahí su
+    extractor, sus tiempos y el coseno con la caché). Lo demás es igual para cualquier modelo.
+    """
     hechos = [p["pliegue"] for p in folds["pliegues"]
               if cv.pliegue_hecho(estado / f"pliegue_{p['pliegue']}")]  # fmt: skip
     if len(hechos) < (n_pliegues if smoke else len(folds["pliegues"])):
@@ -308,6 +312,7 @@ def _juntar(estado: Path, folds: dict, metadata: pd.DataFrame, previa: dict, hue
         "huellas": huellas,
         "entorno_por_pliegue": entornos,
         "registro": {"metrica_principal": METRICA_PRINCIPAL, "valor": valor},
+        **(extra or {}),
     }  # fmt: skip
     resumen = json.loads(json.dumps(resumen))  # solo tipos de JSON: lo devuelto = lo guardado
     fotos.to_csv(estado / "predicciones_foto.csv", index=False, encoding="utf-8",
