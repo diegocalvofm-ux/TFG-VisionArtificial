@@ -14,7 +14,9 @@ from src.data.schema import GLOBAL_LEVELS, GROUPS, NO_VISIBLE, is_blank
 # Los grupos de ASPECTO: lo que un detector de anomalías puede ver en la superficie de la lechuga.
 # corte y recorte no cuentan (una batavia "tal como viene" tiene ROOT_REMAINS y es normal).
 GRUPOS_ASPECTO = ("hojas_ext", "color", "daño_fisico", "daño_bio")
-ETIQUETA_OK = {grupo: GROUPS[grupo][0] for grupo in GRUPOS_ASPECTO}
+# La etiqueta "sin defecto" de cada uno de los seis grupos (la primera en schema.py). Aquí solo se
+# usan las de aspecto; corte y recorte las usa el análisis OK / defecto (src/eval/ok_defecto.py).
+ETIQUETA_OK = {grupo: etiquetas[0] for grupo, etiquetas in GROUPS.items()}
 # Vistas con las que se construye el banco y se puntúa (C, F y G). La base (B) se ve muy distinta
 # (tallo, corte) y no entra.
 VISTAS_NORMALES = ("cenital", "lateral_a", "lateral_b")

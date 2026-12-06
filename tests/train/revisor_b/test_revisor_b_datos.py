@@ -25,9 +25,10 @@ def _fila(recorte_id, lechuga="LI-001", vista="cenital", fuente="propio", **camb
 
 def test_etiquetas_ok_salen_de_schema():
     assert GRUPOS_ASPECTO == ("hojas_ext", "color", "daño_fisico", "daño_bio")
-    assert ETIQUETA_OK == {"hojas_ext": "OUTER_LEAVES_OK", "color": "COLOR_FRESH_OK",
+    assert ETIQUETA_OK == {"corte": "CUT_OK", "recorte": "TRIM_OK",
+                           "hojas_ext": "OUTER_LEAVES_OK", "color": "COLOR_FRESH_OK",
                            "daño_fisico": "PHYSICAL_OK", "daño_bio": "BIO_OK"}  # fmt: skip
-    assert all(GROUPS[g][0] == ETIQUETA_OK[g] for g in GRUPOS_ASPECTO)
+    assert all(GROUPS[g][0] == ETIQUETA_OK[g] for g in GROUPS)
 
 
 def test_fotos_sanas_quita_la_base_los_defectos_de_aspecto_y_las_publicas():

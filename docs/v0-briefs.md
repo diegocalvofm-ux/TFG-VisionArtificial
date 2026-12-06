@@ -509,6 +509,30 @@ Las etiquetas de `metadata.csv` no cambian, porque salen de la hoja y de las exc
 
 **Pruebas** (extractor y detector simulados, sin pesos ni datos reales): coreset con tres grupos (un punto de cada uno y cobertura); distancia al vecino con números conocidos; puntuación de imagen = máximo; umbral sin la lechuga que se deja fuera, caso de una lechuga y de una toma; selección de sanas (B fuera, aspecto en OK, NO_VISIBLE y corte/recorte admitidos); la combinación nunca baja la gravedad; AUROC a mano; agregación 3×3; CV de extremo a extremo (ningún banco con lechugas de prueba, toma anómala = alguna vista, reanudación sin cargar modelos, exp008 que no casa, smoke); YAML con errores claros; salidas sin rutas absolutas ni usuario. Una prueba `slow` comprueba la forma 28×28×1536 con la arquitectura real de timm sin pesos.
 
+## Tarea v3-03: análisis OK / defecto sin reentrenar
+
+**Rama:** `v3/03-ok-defecto`
+
+**Objetivo.** Propuesta para el tutor (la agrupación la decide él): cuánto rinde el sistema si cada grupo se reduce a OK / DEFECTO. Solo lee predicciones ya guardadas de la CV por lechuga; nada de torch ni de reentrenar.
+
+**Uso:** `python -m src.eval.ok_defecto --config configs/eval/ok_defecto.yaml --salida runs/analisis-ok-defecto` (`src/eval/ok_defecto.py`). El YAML da `metadata` (solo para la sesión de cada toma) y dos listas de nombre corto → carpeta: clasificadores (exp008-repeticion, exp009-revA-dinov2, exp010-revA-siglip2) y revisor B (exp011-revB-wrn50, exp012-revB-dinov2). Rutas relativas; error claro si falta o sobra una clave, una ruta es absoluta o un nombre se repite.
+
+**Agrupación.** OK = `ETIQUETA_OK` del grupo; cualquier otra etiqueta del grupo = DEFECTO; NO_VISIBLE en la referencia queda fuera de ese grupo y una predicción NO_VISIBLE cuenta como fallo (igual que la métrica multiclase). Igual en predicción y referencia. `ETIQUETA_OK` de `src/train/revisor_b/datos.py` pasa a cubrir los seis grupos (antes solo los de aspecto; decisión del autor); el revisor B solo la usa con los de aspecto, así que no cambia.
+
+**Métricas** (reutilizan `metricas_grupo` y `metricas_global` de `src/pipeline/metricas_lechuga.py`, `calcular_resumen_cv` y `_sesion_por_toma` de `cv_metricas.py`, `defectos_aspecto` de `revisor_b/datos.py` y `NOTA_FOTO` de `revisor_b/metricas.py`)
+- Por grupo, por toma (principal) y por foto (complemento, con la nota de daño_fisico): EE binaria, sensibilidad (defectos detectados), especificidad (OK bien dados), VP/FN/FP/VN y n, junto a la EE multiclase del mismo grupo.
+- **Añadido del autor:** junto a cada EE, el azar = 1 / número de clases con soporte en la referencia de ese subconjunto (0,5 en la binaria; convención de la EE ajustada de scikit-learn) y, en `resumen.json`, `ee_menos_azar`. Con una sola clase presente, azar y `ee_menos_azar` = None («no aplica» en la tabla): la EE es el acierto de esa clase y no se compara con el azar (decisión del autor). Notas en la cabecera de la tabla: la EE binaria sube casi siempre porque el azar pasa de 1/K a 0,5, y la del caso de una sola clase.
+- Salida global binaria por toma (aceptable = ACCEPT; no aceptable = REVIEW o NON-CONFORMING) y cuántas no aceptables salen aceptables, en total y según su referencia. **Añadido del autor:** también las filas «exp008 + revisor B» con la columna `salida_combinada` de cada revisor B.
+- Defecto de aspecto por toma de las cinco ejecuciones (clasificadores con `defectos_aspecto` sobre sus etiquetas; revisor B con `anomala`).
+- Las tomas con ROT_DECAY una a una: etiqueta predicha de daño_bio y su versión agrupada por clasificador; si el revisor B la marca.
+- Subconjuntos: todas, piloto, tanda1, batavia e iceberg (en la tabla, «mantecosa (batavia en el código)»).
+
+**Comprobaciones** (error claro si fallan): mismas tomas (lechuga, estado) en todas las ejecuciones y sin repetir; mismas fotos y misma referencia por grupo y de la salida global en los clasificadores; misma referencia global en el revisor B y su `defecto_ref` igual al defecto de aspecto de esa referencia; `salida_exp008` del revisor B igual a la salida global del clasificador con que se combinó (el de `combinacion.exp008_carpeta`); mismas variedades en todos los `folds.json`; EE multiclase recalculada igual a la de cada `resumen_cv.json` (todas, sesiones y variedades; por toma, por foto y salida global).
+
+**Salidas:** `tabla.md` (lista para la memoria, coma decimal) y `resumen.json`, sin rutas absolutas (se comprueba antes de escribir).
+
+**Pruebas** (CSV sintéticos): agrupación (OK de los seis grupos, defectos, NO_VISIBLE, etiqueta ajena); binaria con números a mano, NO_VISIBLE fuera y como fallo, sin positivos; azar; dos defectos confundidos aciertan en binaria; salida global binaria y conteo de no aceptables que salen aceptables; defecto de aspecto igual en clasificador y revisor B; ROT_DECAY; errores de coincidencia (toma que falta, repetida, referencia distinta, `defecto_ref`, variedades) y de coherencia multiclase; YAML real y mal escrito; `main` de extremo a extremo sin rutas absolutas. Aún no se ha ejecutado sobre runs/ (lo hace el autor tras el merge).
+
 ---
 
 ## Registro de experimentos
