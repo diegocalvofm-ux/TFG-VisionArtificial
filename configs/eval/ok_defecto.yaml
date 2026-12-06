@@ -1,0 +1,14 @@
+# Análisis OK / defecto sin reentrenar (propuesta para el tutor): solo lee predicciones guardadas.
+#   python -m src.eval.ok_defecto --config configs/eval/ok_defecto.yaml --salida runs/analisis-ok-defecto
+# Rutas relativas a la raíz del repositorio. Cada ejecución tiene un nombre corto (el de las tablas).
+
+metadata: data/metadata.csv        # solo para la sesión de cada toma (piloto / tanda1)
+
+clasificadores:                    # carpeta con predicciones_*.csv, resumen_cv.json y folds.json
+  exp008: runs/exp008-repeticion
+  revA-dinov2: runs/exp009-revA-dinov2
+  revA-siglip2: runs/exp010-revA-siglip2
+
+revisor_b:                         # carpeta con predicciones_toma.csv, resumen_cv.json y folds.json
+  revB-wrn50: runs/exp011-revB-wrn50
+  revB-dinov2: runs/exp012-revB-dinov2
