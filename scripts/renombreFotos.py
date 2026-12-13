@@ -6,13 +6,19 @@ C, F, G, B). Tiene dos modos:
 - Tanda 1 (23 nov 2026, sin --estado): las 136 fotos de los 34 grupos de SECUENCIA_TANDA1.
 - Envejecimiento (--estado <N>h, p. ej. 72h): la toma diaria de 8 fotos, primero
   LI-005 C,F,G,B y después LB-005 C,F,G,B, con nombres como LI-005_72h_C.jpg.
+- Toma con otras lechugas (--estado y --lechugas, p. ej. la tanda 2): --lechugas da la lista y
+  el orden de lechugas de la toma (4 fotos por lechuga). --estado 0 sirve para el estado inicial
+  (nombres como LI-006_0_C.jpg); sus originales van en una carpeta estado0.
 
 Uso (PowerShell, desde la carpeta del proyecto, con el .venv activo):
   1) Revisar (no copia nada):
        python scripts\\renombreFotos.py --origen "RUTA_FOTOS_DEL_MOVIL"
        python scripts\\renombreFotos.py --origen "RUTA_FOTOS_DEL_MOVIL" --estado 72h
+       python scripts\\renombreFotos.py `
+           --origen data\\raw\\propio\\originales_tanda2\\diarias\\48h `
+           --destino data\\raw\\propio\\tanda2 --estado 48h --lechugas LI-006,LI-007,LB-006,LB-007
      Crea plan.csv y un mosaico por grupo (las 4 vistas con su nombre) para comprobarlo a ojo,
-     en <destino>/_revision/ (tanda 1) o en <destino>/_revision/<N>h/ (envejecimiento), para
+     en <destino>/_revision/ (tanda 1) o en <destino>/_revision/<estado>/ (envejecimiento), para
      que cada día no pise la revisión de la tanda 1 ni la de otro día.
   2) Si todo cuadra, repetir el mismo comando con --aplicar para copiar con los nombres nuevos.
 
@@ -21,7 +27,8 @@ Live Photos) y todo lo que no sea foto. Las HEIC se convierten a JPG.
 
 Defensas contra copiar el mismo original en dos estados (pasó en la tanda 1: se cambió --estado
 pero no --origen, y 96h y 168h salieron de la carpeta 48h):
-- si la carpeta de --origen se llama <N>h, tiene que coincidir con --estado;
+- si la carpeta de --origen se llama <N>h, tiene que coincidir con --estado, y si se llama
+  estado0, --estado tiene que ser 0;
 - con --estado solo se leen las fotos sueltas de --origen (no las de sus subcarpetas);
 - antes de la revisión se calcula el MD5 de cada foto de salida y se para si dos originales dan
   la misma foto o si una salida ya está en el destino con otro nombre.
@@ -64,12 +71,38 @@ LECHUGAS_ENVEJECIMIENTO = ["LI-005", "LB-005"]
 # Código de estado de envejecimiento: horas sin ceros a la izquierda y "h" (72h). Es la misma
 # forma que acepta la ingesta (_CODIGO_ENVEJECIMIENTO en src/data/propio.py).
 _ESTADO_HORAS = re.compile(r"[1-9][0-9]*h")
+# Estado inicial (recién comprada), con el mismo código que en la tanda 1 (LI-005_0_C.jpg), y
+# nombre de la carpeta donde se guardan sus originales.
+ESTADO_INICIAL = "0"
+CARPETA_ESTADO_INICIAL = "estado0"
+# Forma de un lechuga_id (LI-006, LB-007...): prefijo en mayúsculas, guion y 3 cifras. Es la
+# forma que acepta la ingesta (patron_lechuga en src/data/propio.py).
+_LECHUGA_ID = re.compile(r"[A-Z]+-[0-9]{3}")
 EXT_IMAGEN = {".jpg", ".jpeg", ".heic", ".heif"}
 
 
-def secuencia_envejecimiento(estado):
-    """Grupos (lechuga, estado) de una toma diaria: LI-005 y después LB-005."""
-    return [(lechuga, estado) for lechuga in LECHUGAS_ENVEJECIMIENTO]
+def secuencia_envejecimiento(estado, lechugas=LECHUGAS_ENVEJECIMIENTO):
+    """Grupos (lechuga, estado) de una toma: las lechugas en el orden dado (por defecto LI-005
+    y después LB-005, como en la tanda 1)."""
+    return [(lechuga, estado) for lechuga in lechugas]
+
+
+def leer_lechugas(texto):
+    """Convierte el valor de --lechugas ("LI-006,LI-007,...") en una lista, o da un error (texto).
+
+    En lenguaje llano: separa por comas y comprueba que cada elemento es un lechuga_id válido
+    (como LI-006) y que ninguno está vacío ni repetido. Devuelve (lista, None) si todo está bien
+    o (None, mensaje de error) si no, para parar antes de escribir nada.
+    """
+    lechugas = [x.strip() for x in texto.split(",")]
+    malas = [x for x in lechugas if not _LECHUGA_ID.fullmatch(x)]
+    if malas:
+        return None, (f"ERROR: --lechugas tiene elementos no válidos {malas}: cada uno debe ser "
+                      "un lechuga_id como LI-006, separados por comas. No se ha hecho nada.")
+    repetidas = sorted({x for x in lechugas if lechugas.count(x) > 1})
+    if repetidas:
+        return None, (f"ERROR: --lechugas repite {repetidas}. No se ha hecho nada.")
+    return lechugas, None
 
 
 def fecha_captura(ruta):
@@ -167,13 +200,16 @@ def contenido_salida(original):
 def comprobar_carpeta_estado(origen, estado):
     """Error (texto) si la carpeta de origen se llama como un estado <N>h distinto de --estado.
 
-    En lenguaje llano: las tomas diarias se guardan en carpetas 24h, 48h, 96h... Si se pasa
-    --origen ...\\48h con --estado 96h (o sin --estado), casi seguro que se olvidó cambiar una
-    de las dos. Si la carpeta tiene otro nombre (fotos, DCIM...), no se comprueba nada.
+    En lenguaje llano: las tomas diarias se guardan en carpetas 24h, 48h, 96h... y el estado
+    inicial en estado0. Si se pasa --origen ...\\48h con --estado 96h (o sin --estado), o
+    ...\\estado0 con algo que no sea --estado 0, casi seguro que se olvidó cambiar una de las
+    dos. Si la carpeta tiene otro nombre (fotos, DCIM...), no se comprueba nada.
     Devuelve None si todo cuadra.
     """
     nombre = origen.resolve().name
-    if _ESTADO_HORAS.fullmatch(nombre) and nombre != estado:
+    esperado = ESTADO_INICIAL if nombre == CARPETA_ESTADO_INICIAL else nombre
+    es_carpeta_estado = nombre == CARPETA_ESTADO_INICIAL or _ESTADO_HORAS.fullmatch(nombre)
+    if es_carpeta_estado and esperado != estado:
         pedido = f"--estado {estado}" if estado else "sin --estado (tanda 1)"
         return (f"ERROR: la carpeta de origen se llama {nombre} pero se ha pedido {pedido}. "
                 "Revisa --origen y --estado; no se ha hecho nada.")
@@ -229,14 +265,28 @@ def main(argv=None):
     p.add_argument("--origen", required=True,
                    help="Carpeta con las fotos tal cual salieron del móvil")
     p.add_argument("--destino", default="data/raw/propio/tanda1")
-    p.add_argument("--estado", help="Toma diaria de envejecimiento, p. ej. 72h (8 fotos)")
+    p.add_argument("--estado",
+                   help="Toma de envejecimiento, p. ej. 72h, o 0 para el estado inicial")
+    p.add_argument("--lechugas",
+                   help="Lechugas de la toma en el orden de las fotos, separadas por comas "
+                        "(p. ej. LI-006,LI-007,LB-006,LB-007). Solo con --estado; "
+                        "por defecto LI-005,LB-005")
     p.add_argument("--aplicar", action="store_true", help="Copiar con los nombres nuevos")
     a = p.parse_args(argv)
 
-    if a.estado is not None and not _ESTADO_HORAS.fullmatch(a.estado):
-        sys.exit(f"ERROR: --estado debe ser <N>h con N >= 1 sin ceros delante (p. ej. 72h); "
+    if a.estado is not None and not (a.estado == ESTADO_INICIAL
+                                     or _ESTADO_HORAS.fullmatch(a.estado)):
+        sys.exit(f"ERROR: --estado debe ser 0 o <N>h con N >= 1 sin ceros delante (p. ej. 72h); "
                  f"se ha dado {a.estado!r}. No se ha hecho nada.")
-    secuencia = secuencia_envejecimiento(a.estado) if a.estado else SECUENCIA_TANDA1
+    lechugas = LECHUGAS_ENVEJECIMIENTO
+    if a.lechugas is not None:
+        if a.estado is None:
+            sys.exit("ERROR: --lechugas solo vale con --estado (sin --estado se usa la secuencia "
+                     "fija de la tanda 1). No se ha hecho nada.")
+        lechugas, error = leer_lechugas(a.lechugas)
+        if error:
+            sys.exit(error)
+    secuencia = secuencia_envejecimiento(a.estado, lechugas) if a.estado else SECUENCIA_TANDA1
 
     origen, destino = Path(a.origen), Path(a.destino)
     if not origen.is_dir():

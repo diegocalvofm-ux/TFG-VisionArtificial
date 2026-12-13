@@ -535,6 +535,24 @@ Las etiquetas de `metadata.csv` no cambian, porque salen de la hoja y de las exc
 
 ---
 
+## Tarea v3-04: renombreFotos con lista de lechugas (tanda 2)
+
+**Rama:** `v3/04-renombre-lechugas`
+
+**Objetivo.** Generar los JPG renombrados de la tanda 2 con `scripts/renombreFotos.py`. Hasta ahora las lechugas del envejecimiento eran fijas (LI-005 y LB-005, 8 fotos por toma). En la tanda 2 se fotografían cuatro cada día (LI-006, LI-007, LB-006, LB-007, 16 fotos), y el estado inicial también se renombra con este script.
+
+**Datos previos (fuera del repositorio, hechos antes de la rama):** los 128 HEIC de la tanda 2 están en `data/raw/propio/originales_tanda2/`, repartidos por la fecha EXIF (`DateTimeOriginal`) en `estado0/` (4 dic) y `diarias/<N>h`, con N = días desde el 4 dic × 24: 48h, 72h, 120h, 144h, 168h, 192h y 216h. Son 16 fotos por día. El autor revisó antes un mosaico por día. El MD5 de cada HEIC se guardó antes de moverlos y se comprobó después.
+
+**Cambios en `scripts/renombreFotos.py`**
+- `--lechugas LI-006,LI-007,LB-006,LB-007`: lista y orden de las lechugas de la toma, 4 fotos por lechuga en el orden C, F, G, B. Solo vale con `--estado`; sin él da error, porque el modo tanda 1 tiene su propia secuencia. Por defecto es `LI-005,LB-005`, así que las órdenes de la tanda 1 no cambian. `leer_lechugas` comprueba que cada elemento sea un lechuga_id (`<MAYÚSCULAS>-NNN`, la forma que acepta la ingesta) y que ninguno esté vacío ni repetido, antes de escribir nada.
+- `secuencia_envejecimiento(estado, lechugas)` recibe la lista. El número de fotos esperado sale de ella (4 × lechugas).
+- `--estado 0` se acepta además de `<N>h` (`0h` sigue sin valer). Los nombres son `<ID>_0_<vista>.jpg`, como el estado 0 de la tanda 1, y la revisión va a `_revision/0/`.
+- `comprobar_carpeta_estado`: una carpeta `estado0` solo se acepta con `--estado 0`. Una carpeta `<N>h` sigue exigiendo el mismo `--estado`.
+
+**Pruebas** (`tests/scripts/test_renombre_fotos.py`, fotos sintéticas): secuencia de 16 nombres en orden; `--aplicar` con `--lechugas` ordena por EXIF y copia 16; 15 o 17 fotos dan error; `--lechugas` no válido (minúsculas, sin 3 cifras, repetida, vacía, separador `;`) y `--lechugas` sin `--estado` dan error sin escribir nada; `--estado 0` con `--lechugas`; carpeta `estado0` con otro estado, o carpeta `48h` con `--estado 0`, da error. Para que el auxiliar de pruebas dé 16 fotos distintas, el paso de color pasa de 30 a 15 (con 30 se pasaba de 255 y las últimas salían iguales). Las pruebas que ya había pasan sin cambios. Los JPG de la tanda 2 aún no se han generado: lo hace el autor tras el merge.
+
+---
+
 ## Registro de experimentos
 
 Sistema para dejar constancia de cada experimento en su nota de Obsidian sin copiar datos a mano. No es una tarea numerada de la v0: sirve para rellenar `exp001` y los experimentos siguientes.

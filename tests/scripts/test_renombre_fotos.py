@@ -37,7 +37,7 @@ def _tomas(carpeta, numeros, con_fecha=True, tono=0):
     rutas = []
     for i, n in enumerate(numeros):
         fecha = base - timedelta(minutes=i) if con_fecha else None
-        color = (i * 30, 100, 50 + tono)
+        color = (i * 15, 100, 50 + tono)  # hasta 17 fotos distintas sin pasar de 255
         rutas.append(_foto(carpeta / f"IMG_{n}.JPG", color=color, fecha=fecha))
     return rutas
 
@@ -258,3 +258,95 @@ def test_revisar_un_estado_ya_copiado_lo_da_por_identico(tmp_path, capsys):
     rf.main(["--origen", str(origen), "--destino", str(destino), "--estado", "72h"])
 
     assert "8 de 8 ya copiadas e idénticas" in capsys.readouterr().out
+
+
+# --- --lechugas: lista y orden de lechugas de cada toma (tanda 2: 4 lechugas, 16 fotos) -------
+
+LECHUGAS_TANDA2 = "LI-006,LI-007,LB-006,LB-007"
+
+
+def _nombres(estado, lechugas=LECHUGAS_TANDA2):
+    """Nombres esperados de una toma: cada lechuga en orden y, dentro, las vistas C, F, G, B."""
+    return [f"{lch}_{estado}_{v}.jpg" for lch in lechugas.split(",") for v in "CFGB"]
+
+
+def test_secuencia_con_lechugas_da_16_vistas_en_orden(tmp_path):
+    fotos = _tomas(tmp_path / "origen", range(1, 17), con_fecha=False)
+    secuencia = rf.secuencia_envejecimiento("48h", ["LI-006", "LI-007", "LB-006", "LB-007"])
+    plan = rf.planificar(fotos, secuencia)
+    assert [n for _, n, _, _ in plan] == _nombres("48h")
+    assert [r for r, _, _, _ in plan] == fotos
+
+
+def test_aplicar_con_lechugas_ordena_por_exif_y_copia_16(tmp_path):
+    origen, destino = tmp_path / "origen", tmp_path / "destino"
+    fotos = _tomas(origen, range(1, 17))  # IMG_16 es la más antigua
+    originales = _bytes(fotos)
+
+    rf.main(["--origen", str(origen), "--destino", str(destino), "--estado", "48h",
+             "--lechugas", LECHUGAS_TANDA2, "--aplicar"])
+
+    assert sorted(p.name for p in destino.glob("*.jpg")) == sorted(_nombres("48h"))
+    for nuevo, original in zip(_nombres("48h"), reversed(fotos)):
+        assert (destino / nuevo).read_bytes() == originales[original]
+    assert _bytes(fotos) == originales
+    assert len(list((destino / "_revision" / "48h").glob("0*_*.jpg"))) == 4
+
+
+@pytest.mark.parametrize("cuantas", [15, 17])
+def test_con_lechugas_exige_4_fotos_por_lechuga(tmp_path, cuantas):
+    origen, destino = tmp_path / "origen", tmp_path / "destino"
+    _tomas(origen, range(1, cuantas + 1))
+    with pytest.raises(SystemExit, match="se esperan 16"):
+        rf.main(["--origen", str(origen), "--destino", str(destino), "--estado", "48h",
+                 "--lechugas", LECHUGAS_TANDA2])
+    assert not destino.exists()
+
+
+@pytest.mark.parametrize("lechugas", [
+    "li-006,LI-007", "LI-6,LI-007", "LI-006,LI-006", "LI-006,,LB-006", "", "LI-006;LB-006",
+])
+def test_lechugas_invalidas_no_hacen_nada(tmp_path, lechugas):
+    origen, destino = tmp_path / "origen", tmp_path / "destino"
+    _tomas(origen, range(1, 9))
+    with pytest.raises(SystemExit, match="--lechugas"):
+        rf.main(["--origen", str(origen), "--destino", str(destino), "--estado", "48h",
+                 "--lechugas", lechugas])
+    assert not destino.exists()
+
+
+def test_lechugas_sin_estado_da_error(tmp_path):
+    origen, destino = tmp_path / "origen", tmp_path / "destino"
+    _tomas(origen, range(1, 9))
+    with pytest.raises(SystemExit, match="--lechugas"):
+        rf.main(["--origen", str(origen), "--destino", str(destino),
+                 "--lechugas", "LI-006,LB-006"])
+    assert not destino.exists()
+
+
+def test_estado_0_con_lechugas(tmp_path):
+    # Estado 0 de la tanda 2: originales en estado0/, nombres <ID>_0_<vista>.jpg como en tanda 1.
+    origen, destino = tmp_path / "estado0", tmp_path / "destino"
+    _tomas(origen, range(1, 17), con_fecha=False)
+
+    rf.main(["--origen", str(origen), "--destino", str(destino), "--estado", "0",
+             "--lechugas", LECHUGAS_TANDA2, "--aplicar"])
+
+    assert sorted(p.name for p in destino.glob("*.jpg")) == sorted(_nombres("0"))
+    assert [f["nuevo"] for f in _plan(destino, "0")] == _nombres("0")
+
+
+@pytest.mark.parametrize("carpeta, estado", [
+    ("estado0", "48h"), ("48h", "0"), ("estado0", None),
+])
+def test_carpeta_estado0_y_estado_distinto_da_error(tmp_path, carpeta, estado):
+    origen, destino = tmp_path / carpeta, tmp_path / "destino"
+    _tomas(origen, range(1, 9))
+    argumentos = ["--origen", str(origen), "--destino", str(destino), "--aplicar"]
+    if estado:
+        argumentos += ["--estado", estado]
+
+    with pytest.raises(SystemExit, match=f"se llama {carpeta}"):
+        rf.main(argumentos)
+
+    assert not destino.exists()
