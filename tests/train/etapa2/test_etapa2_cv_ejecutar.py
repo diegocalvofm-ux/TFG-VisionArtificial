@@ -427,6 +427,70 @@ def test_smoke_hace_solo_los_primeros_pliegues_y_tomas(tmp_path, fabricas):
     assert usada["entrenamiento"]["epocas"] == 1 and usada["ejecucion"]["smoke"] is True
 
 
+# --- v3-05: reparto fijo (folds_de) -------------------------------------------------------
+
+
+def _folds_fijos(raiz: Path, ruta_config: Path, *, cambiar: bool) -> dict:
+    """Escribe configs/folds/fijo.json: el reparto de la semilla o, con ``cambiar``, otro."""
+    from src.train.etapa2.cv import crear_folds
+
+    semilla = cargar_config_etapa2(ruta_config).semilla
+    folds = crear_folds(LECHUGAS, 2, semilla, ["LI-002"])
+    if cambiar:  # los dos pliegues intercambian su prueba: sigue siendo un reparto válido
+        primero, segundo = folds["pliegues"]
+        primero["prueba"], segundo["prueba"] = segundo["prueba"], primero["prueba"]
+        primero["train"], segundo["train"] = segundo["train"], primero["train"]
+    destino = raiz / "configs" / "folds" / "fijo.json"
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    destino.write_text(json.dumps(folds, ensure_ascii=False, indent=1), encoding="utf-8")
+    return folds
+
+
+def test_con_folds_de_usa_ese_reparto_y_avisa_si_no_es_el_de_la_semilla(tmp_path, fabricas):
+    ruta = _preparar_raiz(tmp_path, fabricas, {
+        "validacion_cruzada": {**CV, "folds_de": "configs/folds/fijo.json"}})
+    fijos = _folds_fijos(tmp_path, ruta, cambiar=True)
+
+    resumen = _correr(tmp_path, ruta, fabricas)
+
+    estado = tmp_path / "runs" / "cv_a"
+    assert _leer(estado / "folds.json") == fijos
+    tomas = pd.read_csv(estado / "predicciones_toma.csv", dtype=str)
+    pliegue_de = {x: str(p["pliegue"]) for p in fijos["pliegues"] for x in p["prueba"]}
+    assert all(pliegue_de[x] == p for x, p in zip(tomas["lechuga_id"], tomas["pliegue"]))
+    assert any("configs/folds/fijo.json" in a and "semilla" in a for a in resumen["avisos"])
+    assert resumen["folds_de"] == "configs/folds/fijo.json"
+    usada = yaml.safe_load((estado / "config_usada.yaml").read_text(encoding="utf-8"))
+    assert usada["validacion_cruzada"]["folds_de"] == "configs/folds/fijo.json"
+
+
+def test_con_folds_de_igual_al_de_la_semilla_no_avisa(tmp_path, fabricas):
+    ruta = _preparar_raiz(tmp_path, fabricas, {
+        "validacion_cruzada": {**CV, "folds_de": "configs/folds/fijo.json"}})
+    fijos = _folds_fijos(tmp_path, ruta, cambiar=False)
+
+    resumen = _correr(tmp_path, ruta, fabricas, smoke=True)
+
+    assert _leer(tmp_path / "runs" / "cv_a" / "folds.json") == fijos
+    assert not any("semilla" in a for a in resumen["avisos"])
+
+
+def test_con_folds_de_que_no_existe_para_antes_de_entrenar(tmp_path, fabricas):
+    ruta = _preparar_raiz(tmp_path, fabricas, {
+        "validacion_cruzada": {**CV, "folds_de": "configs/folds/no_existe.json"}})
+    with pytest.raises(FileNotFoundError, match="no_existe.json"):
+        _correr(tmp_path, ruta, fabricas, crear_extractor=_extractor_prohibido)
+    assert not (tmp_path / "runs" / "cv_a" / "folds.json").exists()
+
+
+def test_con_folds_de_y_otro_k_para_antes_de_entrenar(tmp_path, fabricas):
+    ruta = _preparar_raiz(tmp_path, fabricas, {
+        "validacion_cruzada": {**CV, "folds_de": "configs/folds/fijo.json"}})
+    _folds_fijos(tmp_path, ruta, cambiar=False)
+    with pytest.raises(ValueError, match="K=2"):
+        _correr(tmp_path, ruta, fabricas, k=3, crear_extractor=_extractor_prohibido)
+
+
 def test_sin_seccion_validacion_cruzada_da_error(tmp_path, fabricas, escribir_config):
     _preparar_raiz(tmp_path, fabricas)
     config = cargar_config_etapa2(escribir_config({"datos.dataset": "data/processed/etapa2_v2"}))

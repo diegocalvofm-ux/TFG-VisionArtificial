@@ -1,0 +1,12 @@
+# v3-05: salida global por toma sobre etapa2_v3 (mismas tomas y pliegues), sin aplicar criterio:
+#   (a) exp013 solo;
+#   (b) exp013 + red de seguridad con el daño_bio de exp014 (daño_bio distinto de BIO_OK y
+#       exp013 ACCEPT -> REVIEW; regla elegida por el autor en la v3-05);
+#   (c) exp013 + revisor B de exp015 (toma anómala y exp013 ACCEPT -> REVIEW).
+#   python -m src.eval.comparacion_seguridad --config configs/eval/comparacion_v3.yaml --salida runs/comparacion-seguridad-v3
+# Rutas relativas a la raíz del repositorio (src/eval/comparacion_seguridad.py).
+
+metadata: data/metadata.csv                 # solo para la sesión de cada toma
+clasificador: runs/exp013-repeticion-v3      # (a): predicciones_toma.csv, predicciones_foto.csv, folds.json
+revisor_a: runs/exp014-revA-dinov2-v3        # (b): su daño_bio por toma
+revisor_b: runs/exp015-revB-dinov2-v3        # (c): anomala y salida_combinada (combinado con exp013)

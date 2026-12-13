@@ -1,0 +1,14 @@
+# v3-05: análisis OK / defecto de las repeticiones sobre etapa2_v3 (14 lechugas, K=7). Mismo
+# formato que ok_defecto.yaml (la de la v2 no se toca), con exp013 (EfficientNet), exp014 (revisor A,
+# DINOv2) y exp015 (revisor B, DINOv2, combinado con exp013).
+#   python -m src.eval.ok_defecto --config configs/eval/ok_defecto_v3.yaml --salida runs/analisis-ok-defecto-v3
+# Rutas relativas a la raíz del repositorio. Cada ejecución tiene un nombre corto (el de las tablas).
+
+metadata: data/metadata.csv        # solo para la sesión de cada toma (piloto / tanda1 / tanda2)
+
+clasificadores:                    # carpeta con predicciones_*.csv, resumen_cv.json y folds.json
+  exp013: runs/exp013-repeticion-v3
+  revA-dinov2: runs/exp014-revA-dinov2-v3
+
+revisor_b:                         # carpeta con predicciones_toma.csv, resumen_cv.json y folds.json
+  revB-dinov2: runs/exp015-revB-dinov2-v3

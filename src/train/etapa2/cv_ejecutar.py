@@ -9,9 +9,10 @@ Qué hace, en lenguaje llano, en este orden:
 1. Lee ``recortes.csv`` del dataset v2 (las fotos propias en ``cv``), la variedad de cada lechuga
    (``metadata.csv``) y el YAML del pipeline (detector, recorte y JPEG de exp005).
 2. Prepara el *estado*: la carpeta ``<copiar-a>/<exp-id>`` (o ``runs/<exp-id>`` sin
-   ``--copiar-a``). Si es nueva, reparte las lechugas y escribe ``folds.json`` y
-   ``huellas.json``; si ya existe, LEE ``folds.json`` y para si la config, ``folds.json`` o
-   ``recortes.csv`` no son los de la ejecución anterior (``src/train/etapa2/cv.py``).
+   ``--copiar-a``). Si es nueva, reparte las lechugas (o, con ``validacion_cruzada.folds_de``,
+   usa ese reparto fijo tal cual) y escribe ``folds.json`` y ``huellas.json``; si ya existe,
+   LEE ``folds.json`` y para si la config, ``folds.json`` o ``recortes.csv`` no son los de la
+   ejecución anterior (``src/train/etapa2/cv.py``).
 3. Comprobación previa, sin cargar modelos: todas las tomas de prueba están en las entradas y
    tienen referencia (``src/pipeline/prueba_cv.py``).
 4. Para cada pliegue que no tenga su marcador ``HECHO.json`` en el estado:
@@ -181,13 +182,21 @@ def ejecutar_cv(
     entradas = [raiz / carpeta for carpeta in opciones.entradas]
     dispositivo = resolver_dispositivo(config.dispositivo)
 
-    # 2. Estado: folds.json y huellas (se leen al reanudar).
+    # 2. Estado: folds.json y huellas (se leen al reanudar). Con folds_de (v3-05) se usa ese
+    # reparto fijo tal cual, después de comprobar que vale para este dataset y este K.
+    con_rot = lechugas_con_rot(metadata, config.fuente_propia, variedades)
+    dados = leer_folds_de(opciones.folds_de, raiz)
     usada = {**config.a_diccionario(), "smoke": smoke}
     folds = cv.preparar_estado(
         estado, config=usada, k=k, semilla=config.semilla, variedades=variedades,
-        recortes=dataset / "recortes.csv",
-        con_rot=lechugas_con_rot(metadata, config.fuente_propia, variedades),
+        recortes=dataset / "recortes.csv", con_rot=con_rot, folds_dados=dados,
     )  # fmt: skip
+    avisos_folds = []
+    if dados is not None:
+        propio = cv.crear_folds(variedades, k, config.semilla, con_rot)
+        if [p["prueba"] for p in propio["pliegues"]] != [p["prueba"] for p in dados["pliegues"]]:
+            avisos_folds.append(f"el reparto de {opciones.folds_de} no es el que daría la semilla "
+                                f"{config.semilla}: se usa el de {opciones.folds_de}")  # fmt: skip
     huellas = cv.leer_huellas(estado)
     if not (estado / "config_usada.yaml").is_file():
         guardada = {**config.a_diccionario(), "ejecucion": {"exp_id": exp_id, "k": k,
@@ -228,9 +237,22 @@ def ejecutar_cv(
         print(f"Pliegue {numero} hecho y copiado en {mostrar(destino, raiz)}", flush=True)
 
     # 5. Unión y métricas.
+    extra = None if opciones.folds_de is None else {"folds_de": opciones.folds_de}
     return juntar(estado, folds, metadata, previa, huellas, exp_id=exp_id, k=k, smoke=smoke,
                   n_pliegues=len(pliegues), smoke_tomas=opciones.smoke_tomas,
-                  raiz=raiz)  # fmt: skip
+                  raiz=raiz, extra=extra, mas_avisos=avisos_folds)  # fmt: skip
+
+
+def leer_folds_de(ruta: str | None, raiz: Path) -> dict | None:
+    """El ``folds.json`` fijo de ``validacion_cruzada.folds_de``; ``None`` si no se dio.
+
+    Error (``FileNotFoundError``) si la ruta no existe: así se para antes de cargar modelos.
+    """
+    if ruta is None:
+        return None
+    if not (raiz / ruta).is_file():
+        raise FileNotFoundError(f"No existe {ruta} (validacion_cruzada.folds_de)")
+    return json.loads((raiz / ruta).read_text(encoding="utf-8"))
 
 
 def _hacer_pliegue(config, pliegue, carpeta, tabla, sin_etiquetas, entradas, reglas, tabla_salida,
@@ -273,7 +295,8 @@ def _hacer_pliegue(config, pliegue, carpeta, tabla, sin_etiquetas, entradas, reg
 
 def juntar(estado: Path, folds: dict, metadata: pd.DataFrame, previa: dict, huellas: dict, *,
            exp_id: str, k: int, smoke: bool, n_pliegues: int, smoke_tomas: int,
-           raiz: Path, extra: dict | None = None) -> dict:  # fmt: skip
+           raiz: Path, extra: dict | None = None,
+           mas_avisos: list[str] | tuple[str, ...] = ()) -> dict:  # fmt: skip
     """Paso 5: junta los pliegues hechos y escribe el resumen de la CV en el estado.
 
     ``extra`` son claves que se añaden a ``resumen_cv.json`` (el revisor A guarda ahí su
@@ -288,7 +311,7 @@ def juntar(estado: Path, folds: dict, metadata: pd.DataFrame, previa: dict, huel
     resumenes = {n: _leer_json(estado / f"pliegue_{n}" / "resumen.json") for n in hechos}
     resumen = calcular_resumen_cv(fotos, tomas, metadata, folds, resumenes)
 
-    avisos = list(folds.get("avisos", []))
+    avisos = [*folds.get("avisos", []), *mas_avisos]
     if smoke:
         avisos.append(f"smoke: solo {n_pliegues} pliegue(s) y {smoke_tomas} toma(s) de prueba "
                       "por pliegue; las métricas no valen como resultado")  # fmt: skip

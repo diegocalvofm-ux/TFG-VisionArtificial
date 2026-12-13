@@ -9,12 +9,15 @@ import ast
 import json
 import os
 import re
+import shlex
 import sys
 import types
 import zipfile
 from pathlib import Path
 
 import pytest
+
+from src.utils import zips
 
 RAIZ = Path(__file__).resolve().parents[1]
 RUTA_NOTEBOOK = RAIZ / "notebooks" / "03_entrenamiento_etapa2.ipynb"
@@ -31,7 +34,7 @@ CLAVES_POR_CELDA = [
     "drive.mount",  # c) Drive
     "git clone",  # d) repositorio
     "src.train.entorno",  # e) instalar sin tocar torch
-    "zipfile",  # f) descomprimir los recortes
+    "src.utils.zips",  # f) descomprimir los recortes
     "MODO",  # g) elegir smoke o completo
     "src.train.etapa2",  # h) entrenar
     "copytree",  # i) copiar a Drive
@@ -141,12 +144,13 @@ def espacio(codigo, tmp_path) -> dict:
     ns = {"__name__": "notebook_colab"}
     _correr(codigo[0], ns)
     repo = tmp_path / "repo"
+    # Rutas con '/': ejecutar parte la orden con shlex, que en Windows se comería las '\\'.
     ns.update(
-        CARPETA_DRIVE=str(tmp_path / "drive"),
-        ZIP_DATOS=str(tmp_path / "drive" / "data" / "processed" / "etapa2_v1.zip"),
-        REPO=str(repo),
-        RUNS=str(repo / "runs"),
-        DATASET=str(repo / "data" / "processed" / "etapa2_v1"),
+        CARPETA_DRIVE=(tmp_path / "drive").as_posix(),
+        ZIP_DATOS=(tmp_path / "drive" / "data" / "processed" / "etapa2_v1.zip").as_posix(),
+        REPO=repo.as_posix(),
+        RUNS=(repo / "runs").as_posix(),
+        DATASET=(repo / "data" / "processed" / "etapa2_v1").as_posix(),
     )
     return ns
 
@@ -159,6 +163,12 @@ class Ejecutor:
 
     def __call__(self, comando, cwd=None, comprobar=True):
         self.llamadas.append((comando, cwd))
+        partes = shlex.split(comando)
+        if partes[1:3] == ["-m", "src.utils.zips"]:  # se ejecuta de verdad, en este proceso
+            codigo = zips.main(partes[3:])
+            if comprobar and codigo != 0:
+                raise RuntimeError(f"El comando terminó con código {codigo}: {comando}")
+            return codigo
         if comando.startswith("git clone"):
             os.makedirs(self.espacio["REPO"], exist_ok=True)
         if "symbolic-ref" in comando:
@@ -191,14 +201,19 @@ def _torch_falso(monkeypatch, *, cuda: bool) -> None:
 
 
 def _zip(ruta: Path, prefijo: str = "", con_csv: bool = True) -> Path:
-    """Un ZIP como el de data/processed/etapa2_v1, con o sin la carpeta delante."""
+    """Un ZIP como el de data/processed/etapa2_v1, con o sin la carpeta delante. Una imagen va con
+    '\\' en el nombre, como en un ZIP hecho en Windows (el nombre se pone después de crear el
+    ZipInfo: en Windows, ZipInfo ya cambiaría '\\' por '/')."""
     ruta.parent.mkdir(parents=True, exist_ok=True)
+    nombres = {f"{prefijo}informe.json": b"{}", f"{prefijo}imagenes\\yssp_000001.jpg": b"jpg",
+               f"{prefijo}imagenes/phs_000001.jpg": b"jpg"}  # fmt: skip
+    if con_csv:
+        nombres[f"{prefijo}recortes.csv"] = b"recorte_id\nyssp_000001\n"
     with zipfile.ZipFile(ruta, "w") as zf:
-        if con_csv:
-            zf.writestr(f"{prefijo}recortes.csv", "recorte_id\nyssp_000001\n")
-        zf.writestr(f"{prefijo}informe.json", "{}")
-        zf.writestr(f"{prefijo}imagenes/yssp_000001.jpg", b"jpg")
-        zf.writestr(f"{prefijo}imagenes/phs_000001.jpg", b"jpg")
+        for nombre, contenido in nombres.items():
+            info = zipfile.ZipInfo("x")
+            info.filename = nombre
+            zf.writestr(info, contenido)
     return ruta
 
 
@@ -207,8 +222,9 @@ def test_a_los_parametros_tienen_los_valores_pedidos(codigo):
     _correr(codigo[0], ns)
 
     assert ns["REPO_URL"] == REPO_URL and ns["COMMIT"] == "main"
-    assert ns["CARPETA_DRIVE"] == "/content/drive/MyDrive/tfg-lechugas"
-    assert ns["ZIP_DATOS"] == "/content/drive/MyDrive/tfg-lechugas/data/processed/etapa2_v1.zip"
+    assert ns["CARPETA_DRIVE"] == "/content/drive/MyDrive/TFG-VisionArtificial"
+    drive = ns["CARPETA_DRIVE"]
+    assert ns["ZIP_DATOS"] == f"{drive}/data/processed/etapa2_v1.zip"
     assert ns["CONFIG"] == "configs/train/etapa2_effb0.yaml"
     assert ns["REPO"] == "/content/TFG-VisionArtificial"
     assert ns["RUNS"] == "/content/TFG-VisionArtificial/runs"
@@ -279,9 +295,10 @@ def test_e_instala_sin_tocar_torch_y_comprueba_antes_y_despues(codigo, espacio):
     assert f"--antes {antes}" in comandos[4] and f"--despues {despues}" in comandos[4]
 
 
-@pytest.mark.parametrize("prefijo", ["", "etapa2_v1/"])
+@pytest.mark.parametrize("prefijo", ["", "etapa2_v1/", "etapa2_v1\\"])
 def test_f_descomprime_el_zip_donde_lo_espera_el_yaml(codigo, espacio, prefijo, capsys):
     _zip(Path(espacio["ZIP_DATOS"]), prefijo)
+    espacio["ejecutar"] = Ejecutor(espacio)
 
     _correr(codigo[5], espacio)
 
@@ -291,23 +308,28 @@ def test_f_descomprime_el_zip_donde_lo_espera_el_yaml(codigo, espacio, prefijo, 
         "phs_000001.jpg", "yssp_000001.jpg"
     ]  # fmt: skip
     assert not (dataset / "etapa2_v1").exists()  # nunca una carpeta de más
+    assert not [p for p in dataset.rglob("*") if "\\" in p.name]  # ni nombres con '\\'
     assert "2 imágenes" in capsys.readouterr().out
     # en Drive solo sigue estando el ZIP
     drive = Path(espacio["CARPETA_DRIVE"])
     assert [p.name for p in drive.rglob("*") if p.is_file()] == ["etapa2_v1.zip"]
 
 
-def test_f_un_zip_sin_recortes_csv_para_con_un_error_claro(codigo, espacio):
+def test_f_un_zip_sin_recortes_csv_para_con_un_error_claro(codigo, espacio, capsys):
     _zip(Path(espacio["ZIP_DATOS"]), con_csv=False)
+    espacio["ejecutar"] = Ejecutor(espacio)
 
-    with pytest.raises(ValueError, match="recortes.csv"):
+    with pytest.raises(RuntimeError):
         _correr(codigo[5], espacio)
+
+    assert "recortes.csv" in capsys.readouterr().err
 
     assert not Path(espacio["DATASET"]).exists()
 
 
 def test_f_si_ya_esta_descomprimido_no_lo_repite(codigo, espacio, capsys):
     _zip(Path(espacio["ZIP_DATOS"]))
+    espacio["ejecutar"] = Ejecutor(espacio)
     _correr(codigo[5], espacio)
     marca = Path(espacio["DATASET"]) / "recortes.csv"
     marca.write_text("ya estaba", encoding="utf-8")

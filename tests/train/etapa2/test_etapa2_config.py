@@ -254,6 +254,33 @@ def test_validacion_cruzada_con_un_valor_no_valido_da_error(escribir_config, cla
         cargar_config_etapa2(escribir_config({"validacion_cruzada": seccion}))
 
 
+def test_folds_de_es_opcional_y_por_defecto_none(escribir_config):
+    config = cargar_config_etapa2(escribir_config({"validacion_cruzada": dict(CV_VALIDA)}))
+    assert config.validacion_cruzada.folds_de is None
+    # Sin folds_de, el diccionario (y por tanto la huella de la config) es el de siempre.
+    assert "folds_de" not in config.a_diccionario()["validacion_cruzada"]
+
+
+def test_folds_de_se_lee_y_vuelve_al_diccionario(escribir_config):
+    seccion = {**CV_VALIDA, "folds_de": "configs/folds/etapa2_v3_k7.json"}
+    config = cargar_config_etapa2(escribir_config({"validacion_cruzada": seccion}))
+    assert config.validacion_cruzada.folds_de == "configs/folds/etapa2_v3_k7.json"
+    assert config.a_diccionario()["validacion_cruzada"] == seccion
+
+
+def test_folds_de_null_es_como_no_ponerlo(escribir_config):
+    seccion = {**CV_VALIDA, "folds_de": None}
+    config = cargar_config_etapa2(escribir_config({"validacion_cruzada": seccion}))
+    assert config.validacion_cruzada.folds_de is None
+
+
+@pytest.mark.parametrize("valor", ["C:/folds.json", "/abs/folds.json", "", 7])
+def test_folds_de_no_valido_da_error(escribir_config, valor):
+    seccion = {**CV_VALIDA, "folds_de": valor}
+    with pytest.raises(ValueError, match="validacion_cruzada.folds_de"):
+        cargar_config_etapa2(escribir_config({"validacion_cruzada": seccion}))
+
+
 def test_el_yaml_cv_del_repositorio_tiene_lo_acordado():
     config = cargar_config_etapa2(YAML_CV)
     normal = cargar_config_etapa2(YAML_REPO)

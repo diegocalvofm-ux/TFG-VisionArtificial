@@ -49,6 +49,8 @@ _CLAVES_RAIZ = ("semilla", *_ESQUEMA)
 SECCION_CV = "validacion_cruzada"
 _CLAVES_CV = ("k", "metadata", "valid_informativa", "pipeline", "entradas", "smoke_pliegues",
               "smoke_tomas")  # fmt: skip
+# Claves opcionales de la sección (v3-05): si faltan, la config de la v2-04 vale igual.
+_CLAVES_CV_OPCIONALES = ("folds_de",)
 
 
 @dataclass(frozen=True)
@@ -76,9 +78,13 @@ class ConfigValidacionCruzada:
     entradas: tuple[str, ...]  # carpetas con las fotos sin procesar de las lechugas propias
     smoke_pliegues: int  # --smoke: solo los N primeros pliegues...
     smoke_tomas: int  # ...y N tomas de prueba por pliegue
+    # folds.json fijo (p. ej. configs/folds/etapa2_v3_k7.json) o None = repartir con la semilla.
+    folds_de: str | None = None
 
     def a_diccionario(self) -> dict:
-        return {
+        """La sección como en el YAML. ``folds_de`` solo sale si se dio: así una config sin ella
+        (la de la v2-04) da el mismo diccionario y la misma huella que antes."""
+        resultado = {
             "k": self.k,
             "metadata": self.metadata,
             "valid_informativa": self.valid_informativa,
@@ -87,6 +93,9 @@ class ConfigValidacionCruzada:
             "smoke_pliegues": self.smoke_pliegues,
             "smoke_tomas": self.smoke_tomas,
         }
+        if self.folds_de is not None:
+            resultado["folds_de"] = self.folds_de
+        return resultado
 
 
 @dataclass(frozen=True)
@@ -204,7 +213,8 @@ def _validacion_cruzada(valor) -> ConfigValidacionCruzada | None:
 
     En lenguaje llano: como el resto del YAML, falta o sobra una clave = error que la nombra.
     ``k`` es un entero >= 2, las rutas son relativas a la raíz y ``entradas`` es una lista no
-    vacía de carpetas.
+    vacía de carpetas. ``folds_de`` es opcional (v3-05): un ``folds.json`` fijo, relativo a la
+    raíz, que se usa en vez de repartir con la semilla.
     """
     if valor is None:
         return None
@@ -213,7 +223,8 @@ def _validacion_cruzada(valor) -> ConfigValidacionCruzada | None:
     for clave in _CLAVES_CV:
         if clave not in valor:
             raise ValueError(f"falta '{SECCION_CV}.{clave}' en la configuración")
-    sobran = [f"{SECCION_CV}.{c}" for c in valor if c not in _CLAVES_CV]
+    sobran = [f"{SECCION_CV}.{c}" for c in valor
+              if c not in (*_CLAVES_CV, *_CLAVES_CV_OPCIONALES)]  # fmt: skip
     if sobran:
         raise ValueError(f"claves desconocidas en la configuración: {', '.join(sobran)}")
     entradas = valor["entradas"]
@@ -229,6 +240,8 @@ def _validacion_cruzada(valor) -> ConfigValidacionCruzada | None:
         entradas=tuple(_ruta_relativa(e, f"{SECCION_CV}.entradas") for e in entradas),
         smoke_pliegues=_entero(valor["smoke_pliegues"], f"{SECCION_CV}.smoke_pliegues", 1),
         smoke_tomas=_entero(valor["smoke_tomas"], f"{SECCION_CV}.smoke_tomas", 1),
+        folds_de=(None if valor.get("folds_de") is None
+                  else _ruta_relativa(valor["folds_de"], f"{SECCION_CV}.folds_de")),
     )
 
 

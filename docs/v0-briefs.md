@@ -637,6 +637,101 @@ Las etiquetas de `metadata.csv` no cambian, porque salen de la hoja y de las exc
 
 ---
 
+## Tarea v3-05: preparar la repetición de exp008, exp009 y exp012 sobre etapa2_v3
+
+**Rama:** `v3/05-repeticion-v3`
+
+**Objetivo.** Relanzar los mismos sistemas sobre etapa2_v3 (14 lechugas, pliegues de `configs/folds/etapa2_v3_k7.json`) sin cambiar ningún hiperparámetro, umbral ni regla: EfficientNet CV (exp008 → exp013, Colab), revisor A DINOv2 (exp009 → exp014, local) y revisor B DINOv2 (exp012 → exp015, local). Cada uno se lanza con su comando de siempre (no hay comando único). También se deja lista la comparación de la salida global que el autor necesita para aplicar el criterio del 13 dic. El criterio no se aplica aquí.
+
+**Configs nuevas** (copias; las de v2 no se tocan)
+- `configs/train/etapa2_effb0_cv_v3.yaml`, `configs/train/revisor_a_v3.yaml` y `configs/train/revisor_b_v3.yaml`. Respecto a su config de v2 solo cambian:
+  - `datos.dataset` → `data/processed/etapa2_v3`;
+  - `validacion_cruzada.k` → 7;
+  - `validacion_cruzada.folds_de` → `configs/folds/etapa2_v3_k7.json`;
+  - `validacion_cruzada.entradas`: se añade `data/raw/propio/tanda2`;
+  - en el revisor A, además, `extraccion.carpeta` → `data/processed/etapa2_v3/caracteristicas` (caché nueva; la de v2 no se toca);
+  - en el revisor B, además, `exp008.carpeta` → `runs/exp013-repeticion-v3` (se combina con exp013).
+- `extractor:` sigue como en v2 (en el revisor B, `wrn50`). exp009 y exp012 se lanzaron con `--extractor dinov2_s14`, y exp014 y exp015 se lanzan igual.
+- `configs/eval/ok_defecto_v3.yaml`: exp013 y revA-dinov2 (exp014) como clasificadores, y revB-dinov2 (exp015) como revisor B. Salida en `runs/analisis-ok-defecto-v3`.
+
+**Cambio de código: `folds_de` en el CV de la etapa 2** (`src/train/etapa2/config.py`, `src/train/etapa2/cv_ejecutar.py`)
+- El CV de EfficientNet repartía siempre con la semilla; los revisores ya leían `folds_de`. Ahora `validacion_cruzada.folds_de` es una clave opcional también aquí.
+- Si está, `ejecutar_cv` lee ese JSON (`leer_folds_de`, `FileNotFoundError` si falta) y lo pasa como `folds_dados` a `cv.preparar_estado`. Esa función ya comprobaba K, lechugas y variedades, y que el reparto no cambie al reanudar. El `folds.json` de exp013 es así copia exacta del del repositorio.
+- Si el reparto dado no es el que daría la semilla, sale un aviso (igual que en el revisor A). `resumen_cv.json` guarda `folds_de`. Las métricas no cambian.
+- Sin la clave, `a_diccionario()` no la incluye: la config de v2 da el mismo diccionario y la misma huella que antes.
+- `juntar` admite `mas_avisos` para ese aviso.
+
+**ZIP para Drive** (`src/utils/zips.py`, nuevo, solo biblioteca estándar)
+- `comprimir`: escribe con `zipfile` y nombres con `/`, en orden fijo. La carpeta raíz es opcional y `--solo` limita a unas subcarpetas. Salta las subcarpetas `_xxx`, como la ingesta. Los JPG van sin comprimir. Escribe primero un `.parcial`. No sobrescribe sin `--sobrescribir` y se niega a escribir dentro del repositorio.
+- `extraer`: cambia `\` por `/` en cada nombre (un ZIP de `Compress-Archive` de PowerShell 5.1 los lleva así, y `extractall` en Linux crearía archivos llamados `imagenes\x.jpg`). Rechaza `..`, rutas absolutas y letras de unidad. Quita la carpeta raíz si todas las entradas la traen. `--exigir` exige archivos o carpetas. Ante cualquier fallo para sin escribir nada.
+- Se usa por línea de órdenes porque las pruebas de los notebooks prohíben importar `src` en sus celdas.
+- ZIP generados fuera del repositorio, en la carpeta padre:
+  - `etapa2_v3.zip`: 15 131 entradas, las mismas que archivos en disco, todas bajo `etapa2_v3/` y ninguna con `\`. `recortes.csv` e `informe.json` son idénticos al original. `testzip` sin errores.
+  - `propio_crudas_v3.zip`: 375 fotos (79 del piloto, 168 de la tanda 1 y 128 de la tanda 2).
+
+**Notebooks**
+- `notebooks/04_cv_etapa2.ipynb`:
+  - Drive por defecto en `MyDrive/TFG-VisionArtificial`;
+  - parámetros nuevos: `DATASET_NOMBRE` (`etapa2_v3`), `CONFIG` v3, `K` 7, `EXP_ID` `exp013-repeticion-v3`, `ZIP_CRUDAS` `propio_crudas_v3.zip`, `CARPETAS_CRUDAS` (piloto, tanda1 y tanda2) y `PESOS_EXP002_DRIVE`;
+  - c) comprueba también los pesos de exp002;
+  - f) y g) extraen con `src.utils.zips` (`--exigir recortes.csv imagenes/` y las tres carpetas de crudas);
+  - g) copia los pesos de exp002 a `runs/exp002-etapa1-rfdert-n/pesos/`, donde los espera `pipeline_lechuga.yaml`;
+  - los folds no se suben: los da `folds_de`;
+  - sin salidas.
+- `notebooks/03_entrenamiento_etapa2.ipynb`: solo la ruta de Drive por defecto y la extracción con `src.utils.zips`. Sin salidas.
+
+**Comparación (a)/(b)/(c)** (`src/eval/comparacion_seguridad.py`, `configs/eval/comparacion_v3.yaml`)
+- En la v2 no existía código para combinar exp008 con el daño_bio de exp009. Es un módulo nuevo (decisión del autor); ok_defecto no cambia.
+- Sobre las mismas tomas y pliegues calcula, para cada sistema, la EE de la salida global por toma, los aciertos, las rebajas y las subidas. Reutiliza `metricas_global` y `errores_gravedad`. Se calcula en todas las tomas, por sesión y por variedad.
+- Los tres sistemas:
+  - (a) exp013 solo;
+  - (b) exp013 + daño_bio de exp014: si exp014 da daño_bio distinto de BIO_OK y exp013 dijo ACCEPT, la toma pasa a REVIEW (regla elegida por el autor; NO_VISIBLE no cuenta como defecto y se informa de cuántas tomas lo tienen);
+  - (c) exp013 + exp015 con la regla del revisor B (`combinar_salida`), recalculada y comprobada contra la `salida_combinada` guardada.
+- Comprobaciones previas (error claro si fallan):
+  - mismas tomas sin repetir;
+  - mismo pliegue por toma;
+  - mismo reparto en los tres `folds.json`;
+  - misma referencia global y de daño_bio;
+  - el revisor B combinado con ESTE clasificador, y su `salida_exp008` igual a la salida de exp013.
+- Si alguna ejecución es smoke, sale un aviso. `tabla.md` lleva las tres filas juntas y `resumen.json` guarda además las matrices 3×3 y cuántas tomas cambia cada regla. No aplica ningún criterio.
+- Comprobado sobre las salidas reales de v2 (exp008, exp009 y exp012) en una carpeta temporal, solo para ver que lee el formato real: la fila (a) da la EE de exp008 (0,686).
+
+**Smoke local en CPU** (`--exp-id v3-05-smoke-etapa2 --cv-lechuga --smoke` con la config v3): comprobación previa con 94 tomas y 375 fotos (1 toma incompleta, la de v2); pliegue 1 (LB-006, LI-004) hecho; el `folds.json` escrito es idéntico a `configs/folds/etapa2_v3_k7.json` y no avisa de reparto distinto. Los smoke de los revisores no se han lanzado: los lanza el autor.
+
+**Pruebas**
+- `tests/utils/test_zips.py`:
+  - nombres seguros e inseguros;
+  - ida y vuelta;
+  - `/` y carpeta raíz;
+  - `--solo` y `_xxx`;
+  - no sobrescribe y no escribe en el repositorio;
+  - extracción de un ZIP con `\` de verdad (el nombre se pone después de crear el `ZipInfo`, porque en Windows `zipfile` normaliza al crearlo y al leerlo);
+  - mezcla de raíces, duplicados tras normalizar y `--exigir`;
+  - CLI.
+- `tests/train/etapa2/test_etapa2_config.py`: `folds_de` opcional, null, inválido; sin él el diccionario no cambia.
+- `tests/train/etapa2/test_etapa2_cv_ejecutar.py`:
+  - con `folds_de` se usa ese reparto y avisa si no es el de la semilla;
+  - igual al de la semilla, no avisa;
+  - archivo que falta y K distinto paran antes de entrenar.
+- `tests/config/test_configs_v3.py`:
+  - cada config v3 carga con su cargador;
+  - la diferencia aplanada con la de v2 (YAML y lo cargado) es exactamente la de la lista de arriba;
+  - K coincide con el JSON de folds;
+  - la caché es otra;
+  - las de v2 siguen igual;
+  - ok_defecto_v3 y comparacion_v3 usan las mismas carpetas.
+- `tests/eval/test_comparacion_seguridad.py`:
+  - seis tomas sintéticas con resultados calculados a mano;
+  - la regla (b) etiqueta a etiqueta;
+  - subconjuntos;
+  - cada comprobación;
+  - smoke;
+  - YAML;
+  - `main` sin rutas absolutas.
+- `tests/test_notebook_cv.py` y `tests/test_notebook_etapa2.py`: parámetros nuevos. Las celdas f y g se prueban ejecutando `src.utils.zips` de verdad con ZIP hechos con `\`; un ZIP sin `recortes.csv` o sin una sesión para sin escribir nada.
+
+---
+
 ## Registro de experimentos
 
 Sistema para dejar constancia de cada experimento en su nota de Obsidian sin copiar datos a mano. No es una tarea numerada de la v0: sirve para rellenar `exp001` y los experimentos siguientes.
