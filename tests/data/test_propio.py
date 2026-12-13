@@ -1065,3 +1065,170 @@ def test_dos_sesiones_conviven_en_metadata(ingesta_sintetica, fila_hoja, tmp_pat
     pd.testing.assert_frame_equal(despues[despues["sesion"] == "piloto"], filas_piloto)
     assert (tmp_path / "processed" / "piloto" / "LI-001_0_C.jpg").exists()
     assert (tmp_path / "processed" / "tanda1" / "LI-005_72h_C.jpg").exists()
+
+
+# --- Tanda 2: columna «¿Podredumbre visible?» y condiciones de la sesión ---------------------
+
+TANDA2 = "propio_tanda2.yaml"
+CONFIG_TANDA2 = load_config(RAIZ_REPO / "configs" / "datasets" / TANDA2)
+REGLAS_TANDA2 = validar_reglas(CONFIG_TANDA2)
+CABECERA_PODREDUMBRE = "¿Podredumbre visible?"
+# La hoja de la tanda 2 tiene las columnas de la tanda 1 más la de podredumbre al final, y la
+# pestaña se llama Hoja1.
+HOJA_TANDA2 = {
+    "hoja": "Hoja1",
+    "cabeceras": (
+        "Lechuga", "Variedad", "Qué le has hecho (estado)", "Fecha", "Hora",
+        "Hojas de fuera dañadas (nº total)", "Hojas amarillas o marrones (nº)",
+        "¿Se ve el daño en las fotos?", "Notas", CABECERA_PODREDUMBRE,
+    ),
+}  # fmt: skip
+
+
+def _fila_tanda2(fila_hoja, lechuga, estado, podredumbre, **opciones) -> list:
+    """Fila de la hoja de la tanda 2: la de la tanda 1 con la podredumbre detrás."""
+    return [*fila_hoja(lechuga, estado, **opciones), podredumbre]
+
+
+def test_el_yaml_de_la_tanda2_es_valido():
+    """Mismas reglas que la tanda 1, salvo sesión, conservación, condiciones y podredumbre."""
+    assert (REGLAS_TANDA2.fuente, REGLAS_TANDA2.sesion) == ("propio", "tanda2")
+    assert REGLAS_TANDA2.conservacion == dict.fromkeys(
+        ("LI-006", "LI-007", "LB-006", "LB-007"), "ambiente"
+    )
+    assert "papel mojado" in REGLAS_TANDA2.condiciones
+    assert REGLAS_TANDA2.podredumbre == ("podredumbre", "daño_bio", "ROT_DECAY", "BIO_OK")
+    assert REGLAS_TANDA2.columnas["podredumbre"] == CABECERA_PODREDUMBRE
+    assert "excepciones" not in CONFIG_TANDA2  # la podredumbre sale de la hoja
+    for campo in ("estados", "estado_0", "por_estado", "envejecimiento", "recuentos",
+                  "leve_desde", "grave_desde", "palabras", "visibilidad", "no_se_ve_grupo",
+                  "no_se_ve_sin_defecto", "se_ve_alias", "vistas", "variedades", "dispositivo"):
+        assert getattr(REGLAS_TANDA2, campo) == getattr(REGLAS_TANDA1, campo), campo
+    # El piloto y la tanda 1 no tienen las claves nuevas.
+    for reglas in (REGLAS, REGLAS_TANDA1):
+        assert reglas.podredumbre is None and reglas.condiciones == ""
+
+
+@pytest.mark.parametrize(
+    "valor, mensaje",
+    [
+        (["daño_bio"], "diccionario"),
+        ({"columna": "podredumbre", "grupo": "daño_bio", "sí": "ROT_DECAY"}, "no"),
+        ({"columna": "otra", "grupo": "daño_bio", "sí": "ROT_DECAY", "no": "BIO_OK"}, "otra"),
+        ({"columna": "podredumbre", "grupo": "daño_fisico", "sí": "ROT_DECAY",
+          "no": "PHYSICAL_OK"}, "ROT_DECAY"),
+        ({"columna": "podredumbre", "grupo": "hojas_ext", "sí": "OUTER_DAMAGE_MAJOR",
+          "no": "OUTER_LEAVES_OK"}, "recuentos"),
+        ({"columna": "podredumbre", "grupo": "daño_bio", "sí": "ROT_DECAY", "no": "BIO_OK",
+          "quizá": "BIO_OK"}, "quizá"),
+        ({"columna": "podredumbre", "grupo": "daño_bio", "sí": "ROT_DECAY",
+          False: "BIO_OK"}, "False"),  # no sin comillas: YAML lo lee como False
+    ],
+)  # fmt: skip
+def test_podredumbre_no_valida_da_error_que_lo_explica(valor, mensaje):
+    config = copy.deepcopy(CONFIG_TANDA2)
+    config["podredumbre"] = valor
+    with pytest.raises(ValueError, match=f"podredumbre.*{mensaje}"):
+        validar_reglas(config)
+
+
+def test_condiciones_tiene_que_ser_texto():
+    config = copy.deepcopy(CONFIG_TANDA2)
+    config["condiciones"] = ["bolsa"]
+    with pytest.raises(ValueError, match="condiciones"):
+        validar_reglas(config)
+
+
+def test_ingesta_de_la_tanda2_con_podredumbre(ingesta_sintetica, fila_hoja, tmp_path):
+    """Sí (con o sin tilde) = ROT_DECAY y No = BIO_OK en daño_bio, en las cuatro vistas; el
+    resto de grupos sigue las reglas de la tanda 1. Las condiciones van al informe, no al CSV."""
+    ruta = ingesta_sintetica(
+        [*_cuatro("LI-006", "0"), *_cuatro("LI-006", "72h"), *_cuatro("LB-007", "216h")],
+        [
+            _fila_tanda2(fila_hoja, "LI-006", "Tal como viene", "No", se_ve="No se ve"),
+            _fila_tanda2(fila_hoja, "LI-006", "Envejecimiento 72 h", "Sí", amarillas=3,
+                         se_ve="Solo en alguna vista"),
+            _fila_tanda2(fila_hoja, "LB-007", "Envejecimiento 216 h", "Si", danadas=6,
+                         amarillas=15, se_ve="Sí, bien"),
+        ],
+        base=TANDA2,
+        hoja=HOJA_TANDA2,
+    )  # fmt: skip
+
+    informe = _ingerir(ruta, tmp_path)
+
+    df = _metadata(tmp_path)
+    assert validate_metadata(df) == []
+    assert "papel mojado" not in df.to_csv()
+    assert set(df["conservacion"]) == {"ambiente"} and set(df["sesion"]) == {"tanda2"}
+    df = df.set_index("image_id")
+    assert set(df.loc[[f"LI-006_0_{v}" for v in VISTAS], "daño_bio"]) == {"BIO_OK"}
+    assert set(df.loc[[f"LI-006_72h_{v}" for v in VISTAS], "daño_bio"]) == {"ROT_DECAY"}
+    assert set(df.loc[[f"LB-007_216h_{v}" for v in VISTAS], "daño_bio"]) == {"ROT_DECAY"}
+    assert df.loc["LI-006_72h_C", "color"] == "YELLOW_BROWN_LIGHT"
+    assert df.loc["LB-007_216h_C", "hojas_ext"] == "OUTER_DAMAGE_MAJOR"
+    assert df.loc["LB-007_216h_B", "corte"] == "ROOT_REMAINS"
+    assert df.loc["LI-006_72h_B", "horas_desde_corte"] == "72"
+    assert set(df["salida_global"]) <= {"REVIEW", "NON-CONFORMING"}
+    assert informe["condiciones"] == REGLAS_TANDA2.condiciones
+    assert informe["etiquetas"]["daño_bio"]["ROT_DECAY"] == 8
+
+
+@pytest.mark.parametrize("valor, mensaje", [(None, "vacía"), ("Puede", "Puede")])
+def test_podredumbre_vacia_o_desconocida_da_error_con_la_fila(
+    ingesta_sintetica, fila_hoja, tmp_path, valor, mensaje
+):
+    ruta = ingesta_sintetica(
+        _cuatro("LI-006", "0"),
+        [_fila_tanda2(fila_hoja, "LI-006", "Tal como viene", valor)],
+        base=TANDA2,
+        hoja=HOJA_TANDA2,
+    )
+    with pytest.raises(ValueError, match=f"fila 2.*Podredumbre.*{mensaje}"):
+        _ingerir(ruta, tmp_path, comprobar=True)
+    assert not (tmp_path / "data" / "metadata.csv").exists()
+
+
+def test_excepcion_gana_sobre_la_podredumbre(ingesta_sintetica, fila_hoja, tmp_path):
+    ruta = ingesta_sintetica(
+        _cuatro("LI-006", "72h"),
+        [_fila_tanda2(fila_hoja, "LI-006", "72 h", "Sí")],
+        base=TANDA2,
+        hoja=HOJA_TANDA2,
+        excepciones="lechuga,estado,grupo,etiqueta,vista\nLI-006,72h,daño_bio,BIO_OK,B\n",
+    )
+
+    _ingerir(ruta, tmp_path)
+
+    df = _metadata(tmp_path).set_index("image_id")
+    assert df.loc["LI-006_72h_B", "daño_bio"] == "BIO_OK"
+    assert set(df.loc[[f"LI-006_72h_{v}" for v in "CFG"], "daño_bio"]) == {"ROT_DECAY"}
+
+
+def test_sin_podredumbre_no_se_lee_la_columna(ingesta_sintetica, fila_hoja, tmp_path):
+    """La tanda 1 no tiene la columna ni la clave: daño_bio sigue saliendo del envejecimiento."""
+    ruta = ingesta_sintetica(
+        _cuatro("LI-005", "72h"), [fila_hoja("LI-005", "72 h")], base=TANDA1
+    )
+    _ingerir(ruta, tmp_path)
+    informe = json.loads((tmp_path / "processed" / "propio" / "informe.json").read_text("utf-8"))
+    assert set(_metadata(tmp_path)["daño_bio"]) == {"BIO_OK"}
+    assert "condiciones" not in informe  # el informe de la tanda 1 no cambia
+
+
+def test_fotos_identicas_en_la_tanda2_dan_error(ingesta_sintetica, fila_hoja, tmp_path):
+    """Dos image_id con los mismos bytes (como LI-007_168h_G copiada con otro nombre)."""
+    ruta = ingesta_sintetica(
+        [*_cuatro("LI-007", "168h"), *_cuatro("LB-006", "168h")],
+        [_fila_tanda2(fila_hoja, "LI-007", "168 h", "Sí"),
+         _fila_tanda2(fila_hoja, "LB-006", "168 h", "Sí")],
+        base=TANDA2,
+        hoja=HOJA_TANDA2,
+    )  # fmt: skip
+    fotos = tmp_path / "raw" / "fotos"
+    (fotos / "LB-006_168h_G.jpg").write_bytes((fotos / "LI-007_168h_G.jpg").read_bytes())
+
+    with pytest.raises(ValueError, match="LB-006_168h_G.jpg.*LI-007_168h_G.jpg|LI-007_168h_G"
+                                         ".jpg.*LB-006_168h_G.jpg"):  # fmt: skip
+        _ingerir(ruta, tmp_path)
+    assert not (tmp_path / "data" / "metadata.csv").exists()

@@ -4,6 +4,7 @@ Todo es sintético y vive en ``tmp_path`` (la "raíz"): ZIP COCO con imágenes d
 colores, fotos propias con su metadata.csv y un RF-DETR falso. Nada se descarga ni se lee de data/.
 """
 
+import dataclasses
 import hashlib
 import json
 import re
@@ -22,10 +23,13 @@ from src.data.dataset_etapa2 import (
     PARTICION_CV,
     Candidato,
     ParametrosDuplicados,
+    RevisionDuplicados,
     avisos_duplicados,
     cargar_config,
     construir_dataset,
     formatear_informe,
+    leer_no_duplicados,
+    lineas_no_duplicados,
     mejor_deteccion,
     resolver_duplicados,
     validar_recortes,
@@ -800,6 +804,41 @@ def test_el_yaml_real_v2_carga_con_dos_sesiones_y_particion_cv(tmp_path):
         ("piloto", "data/processed/propio_piloto")]
 
 
+def test_el_yaml_real_v3_es_el_v2_con_la_tanda2(tmp_path):
+    """etapa2_v3 (v1-08) solo añade la sesión tanda2 y cambia la salida: mismo detector (exp002),
+    umbral, recorte, duplicados, semilla y fuentes públicas que etapa2_v2."""
+    destino = tmp_path / "configs" / "datasets"
+    shutil.copytree(RAIZ_REPO / "configs" / "datasets", destino)
+    for ruta in destino.glob("*.yaml"):
+        config = load_config(ruta)
+        if "zip" in config:
+            (tmp_path / config["zip"]).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / config["zip"]).write_bytes(b"")
+    for carpeta in ("propio_piloto", "propio_tanda1", "propio_tanda2"):
+        (tmp_path / "data" / "processed" / carpeta).mkdir(parents=True)
+    (tmp_path / "data" / "metadata.csv").write_text("", encoding="utf-8")
+
+    v2 = cargar_config(destino / "etapa2_v2.yaml", tmp_path)
+    v3 = cargar_config(destino / "etapa2_v3.yaml", tmp_path)
+
+    assert v3.salida_rel == "data/processed/etapa2_v3"
+    propio_v2 = {f.nombre: f for f in v2.fuentes}["propio"]
+    propio = {f.nombre: f for f in v3.fuentes}["propio"]
+    assert propio.particion == PARTICION_CV
+    assert [(s.sesion, s.carpeta_rel) for s in propio.sesiones] == [
+        ("piloto", "data/processed/propio_piloto"), ("tanda1", "data/processed/propio_tanda1"),
+        ("tanda2", "data/processed/propio_tanda2")]
+    assert propio.sesiones[:2] == propio_v2.sesiones
+    assert propio.detector == propio_v2.detector
+    assert propio.detector.umbral == 0.5
+    assert propio.detector.pesos.startswith("runs/exp002-")
+    # Mismos parámetros de duplicados; solo se añade la lista de grupos revisados a mano.
+    assert dataclasses.replace(v3.duplicados, no_duplicados=()) == v2.duplicados
+    assert len(v3.duplicados.no_duplicados) == 1 and v2.duplicados.no_duplicados == ()
+    assert (v3.recorte, v3.semilla) == (v2.recorte, v2.semilla)
+    assert v3.fuentes[1:] == v2.fuentes[1:]
+
+
 def test_propio_de_dos_sesiones_va_entero_a_cv(propio_etapa2, etapa2_sintetica, tmp_path):
     bloque = _dos_sesiones(propio_etapa2)
     ruta = etapa2_sintetica({"propio": _bloque_v2(bloque)})
@@ -942,3 +981,122 @@ def test_duplicados_v1_con_propias_en_train_no_cambian():
     assert quitar == {"propio_000001"}  # manda la partición de evaluación, como en v1
     assert resumen["grupos"][0]["se_queda"] == {"fuente": "yssp", "particion": "valid"}
     assert resumen["propias_con_publicas"] == []
+
+
+# --- Grupos revisados a mano como "no duplicados" (v1-08) --------------------------------------
+
+REVISADO = RevisionDuplicados(
+    recortes=frozenset({"propio_000001", "propio_000002", "propio_000003"}),
+    motivo="vistas cenitales parecidas de lechugas distintas, revisadas por el autor",
+)
+
+
+def _con_revisados(*revisados: RevisionDuplicados) -> ParametrosDuplicados:
+    return ParametrosDuplicados(umbral_hamming=4, giros_y_espejos=False,
+                                prioridad_particiones=("test", "valid", "train"),
+                                no_duplicados=revisados)  # fmt: skip
+
+
+def _grupo_revisado() -> list[Candidato]:
+    """Tres propias de dos lechugas, duplicadas por cadena (0-1-3): el grupo de REVISADO."""
+    return [
+        _cand("propio_000001", "propio", "cv", "LI-006", 0),
+        _cand("propio_000002", "propio", "cv", "LI-007", 1),
+        _cand("propio_000003", "propio", "cv", "LI-007", 3),
+    ]
+
+
+def test_grupo_revisado_entre_lechugas_no_da_error_y_se_informa():
+    quitar, resumen = resolver_duplicados(_grupo_revisado(), _con_revisados(REVISADO),
+                                          ["propio"])  # fmt: skip
+
+    assert quitar == set()  # una propia cv nunca se quita
+    assert resumen["no_duplicados"] == [{
+        "recortes": ["propio_000001", "propio_000002", "propio_000003"],
+        "lechugas": ["LI-006", "LI-007"],
+        "distancia_max": 2,  # pares 0-1 (1 bit), 0-3 (2) y 1-3 (1)
+        "motivo": REVISADO.motivo,
+    }]  # fmt: skip
+    assert resumen["no_duplicados_sin_usar"] == []
+    assert avisos_duplicados(resumen) == []
+    lineas = "\n".join(lineas_no_duplicados(resumen))
+    for parte in ("propio_000001", "LI-006", "LI-007", REVISADO.motivo):
+        assert parte in lineas
+
+
+def test_otro_grupo_entre_lechugas_sigue_dando_error_aunque_haya_revisados():
+    recortes = [*_grupo_revisado(),
+                _cand("propio_000010", "propio", "cv", "LB-006", LEJOS),
+                _cand("propio_000011", "propio", "cv", "LB-007", LEJOS - 1)]  # fmt: skip
+    with pytest.raises(ValueError) as error:
+        resolver_duplicados(recortes, _con_revisados(REVISADO), ["propio"])
+    texto = str(error.value)
+    assert "propio_000010" in texto and "LB-007" in texto
+    assert "propio_000001" not in texto  # el revisado no cuenta como error
+
+
+@pytest.mark.parametrize("sobra", [True, False])
+def test_grupo_que_no_es_exactamente_el_revisado_da_error(sobra):
+    """La lista vale para ESE grupo: si aparece otro recorte en él, o falta uno, es error."""
+    recortes = _grupo_revisado()
+    if sobra:
+        recortes.append(_cand("propio_000004", "propio", "cv", "LI-006", 2))
+    else:
+        recortes[2] = _cand("propio_000003", "propio", "cv", "LI-007", LEJOS)
+    with pytest.raises(ValueError, match="propio_000001"):
+        resolver_duplicados(recortes, _con_revisados(REVISADO), ["propio"])
+
+
+def test_revisado_que_no_aparece_da_aviso():
+    recortes = [_cand("propio_000001", "propio", "cv", "LI-006", 0)]
+    _, resumen = resolver_duplicados(recortes, _con_revisados(REVISADO), ["propio"])
+
+    assert resumen["no_duplicados"] == []
+    assert resumen["no_duplicados_sin_usar"] == [sorted(REVISADO.recortes)]
+    avisos = avisos_duplicados(resumen)
+    assert len(avisos) == 1 and "propio_000003" in avisos[0]
+
+
+def test_sin_revisados_el_resumen_no_cambia():
+    recortes = [_cand("propio_000001", "propio", "cv", "LI-006", 0)]
+    _, resumen = resolver_duplicados(recortes, PARAMETROS, ["propio"])
+    assert "no_duplicados" not in resumen and "no_duplicados_sin_usar" not in resumen
+    assert lineas_no_duplicados(resumen) == []
+
+
+def test_leer_no_duplicados_valido():
+    revisados = leer_no_duplicados(
+        [{"recortes": ["propio_000002", "propio_000001"], "motivo": "  revisado  "}])
+    assert revisados == (RevisionDuplicados(frozenset({"propio_000001", "propio_000002"}),
+                                            "revisado"),)  # fmt: skip
+    assert leer_no_duplicados(None) == ()
+
+
+@pytest.mark.parametrize(
+    "valor, mensaje",
+    [
+        ({"recortes": ["a", "b"]}, "lista"),
+        ([["propio_000001", "propio_000002"]], "recortes y motivo"),
+        ([{"recortes": ["propio_000001", "propio_000002"]}], "motivo"),
+        ([{"recortes": ["propio_000001", "propio_000002"], "motivo": " "}], "motivo"),
+        ([{"recortes": ["propio_000001"], "motivo": "x"}], "dos"),
+        ([{"recortes": ["propio_000001", "propio_000001"], "motivo": "x"}], "repetido"),
+        ([{"recortes": "propio_000001", "motivo": "x"}], "dos"),
+        ([{"recortes": ["propio_000001", "propio_000002"], "motivo": "x", "otra": 1}], "otra"),
+        ([{"recortes": ["propio_000001", "propio_000002"], "motivo": "x"},
+          {"recortes": ["propio_000002", "propio_000003"], "motivo": "y"}], "propio_000002"),
+    ],
+)  # fmt: skip
+def test_leer_no_duplicados_no_valido(valor, mensaje):
+    with pytest.raises(ValueError, match=f"no_duplicados.*{mensaje}"):
+        leer_no_duplicados(valor)
+
+
+def test_v3_lista_los_cuatro_recortes_revisados_y_v2_ninguno():
+    v3 = load_config(RAIZ_REPO / "configs" / "datasets" / "etapa2_v3.yaml")
+    v2 = load_config(RAIZ_REPO / "configs" / "datasets" / "etapa2_v2.yaml")
+    revisados = leer_no_duplicados(v3["duplicados"]["no_duplicados"])
+    assert [r.recortes for r in revisados] == [frozenset(
+        {"propio_000317", "propio_000337", "propio_000345", "propio_000361"})]
+    assert revisados[0].motivo
+    assert "no_duplicados" not in v2["duplicados"]

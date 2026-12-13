@@ -33,7 +33,7 @@ def test_el_yaml_real_carga():
     assert (RAIZ / config.tabla_salida).is_file()
 
 
-@pytest.mark.parametrize("version", ["etapa2_v1.yaml", "etapa2_v2.yaml"])
+@pytest.mark.parametrize("version", ["etapa2_v1.yaml", "etapa2_v2.yaml", "etapa2_v3.yaml"])
 def test_detector_y_recorte_coinciden_con_el_dataset_de_la_etapa2(version):
     # El recorte del pipeline tiene que ser el mismo con el que se entrenó el clasificador: el de
     # exp004 (v1) y el de la validación cruzada (v2), que usa este YAML para predecir las propias.

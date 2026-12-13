@@ -1,0 +1,172 @@
+# Ingesta de las fotos propias, tanda 2 (serie de podredumbre, 4-13 dic):
+#   python -m src.data.ingesta_propia --config configs/datasets/propio_tanda2.yaml --comprobar
+#   python -m src.data.ingesta_propia --config configs/datasets/propio_tanda2.yaml
+# Copia de propio_tanda1.yaml con las mismas reglas de etiquetado (recuentos, visibilidad, alias
+# de "¿Se ve el daño?", estados y envejecimiento). Cambian la sesión, las rutas, la conservación,
+# las condiciones y la podredumbre: sale de la columna "¿Podredumbre visible?" de la hoja, que
+# sustituye al CSV de excepciones para la podredumbre en esta sesión (no hay excepciones).
+# Las rutas son relativas a la raíz del repositorio.
+fuente: propio
+sesion: tanda2
+licencia: propia (titularidad por confirmar)
+dispositivo: iPhone 14   # texto libre (sin datos personales); si se deja vacío, la ingesta avisa
+
+fotos: data/raw/propio/tanda2   # nombres <lechuga>_<estado>_<vista>.jpg; se ignoran las subcarpetas _xxx
+hoja: data/raw/propio/hoja_captura_tanda2.xlsx
+hoja_nombre: Hoja1
+salida: data/processed/propio_tanda2   # se regenera en cada ingesta
+
+# Clave interna -> cabecera de la hoja. Se comparan sin mayúsculas, tildes ni espacios de más.
+columnas:
+  lechuga: "Lechuga"
+  variedad: "Variedad"
+  estado: "Qué le has hecho (estado)"
+  hojas_danadas: "Hojas de fuera dañadas (nº total)"
+  hojas_amarillas: "Hojas amarillas o marrones (nº)"
+  se_ve_dano: "¿Se ve el daño en las fotos?"
+  notas: "Notas"
+  podredumbre: "¿Podredumbre visible?"
+
+# Prefijo del lechuga_id -> variedad. LB = "batavia" en el código; son mantecosas.
+variedades:
+  LI: iceberg
+  LB: batavia
+
+# Letra de la vista en el nombre del archivo -> vista del esquema.
+vistas:
+  C: cenital
+  F: lateral_a
+  G: lateral_b
+  B: base
+
+# Conservación de cada lechuga (valor del esquema: nevera o ambiente). Las cuatro están a
+# temperatura ambiente; el detalle (bolsa, papel mojado) va en 'condiciones'.
+conservacion:
+  LI-006: ambiente
+  LI-007: ambiente
+  LB-006: ambiente
+  LB-007: ambiente
+
+# Condiciones de la sesión (texto libre, opcional). Se copian a informe.json y a la consola;
+# NO van a metadata.csv, cuyo esquema no cambia (allí solo va 'conservacion').
+condiciones: bolsa de plástico hermética con papel mojado, temperatura ambiente
+
+# Código del estado (el del nombre del archivo) -> textos con que puede venir en la hoja.
+# En la tanda 2 solo hay el estado 0 y los "<N>h"; el resto se deja igual que en la tanda 1.
+estados:
+  "0": [tal como viene]
+  "1": [sin raíz con tallo]
+  "2": [corte malo]
+  "3": [corte bueno sin limpiar]
+  "4": [corte bueno y hojas malas quitadas]
+  "5": [pocas hojas rasgadas]
+  "6": [golpe]
+  "7": [muchas hojas dañadas]
+  "8": [pelada, pelada hojas de mas quitadas]
+
+serie: {}
+
+# Etiquetas del estado 0 (tal como viene) por variedad. En por_estado, "estado_0" remite aquí.
+estado_0:
+  iceberg:
+    corte: CUT_OK
+    recorte: TRIM_OK
+  batavia:
+    corte: ROOT_REMAINS
+    recorte: UNDER_TRIMMED
+
+# Grupo -> estado -> etiqueta (igual que la tanda 1).
+por_estado:
+  corte:
+    "0": estado_0
+    "1": STEM_TOO_LONG
+    "2": UNCLEAN_CUT
+    "3": CUT_OK
+    "4": CUT_OK
+    "5": CUT_OK
+    "6": CUT_OK
+    "7": CUT_OK
+    "8": CUT_OK
+  recorte:
+    "0": estado_0
+    "1": estado_0
+    "2": estado_0
+    "3": UNDER_TRIMMED
+    "4": TRIM_OK
+    "5": TRIM_OK
+    "6": TRIM_OK
+    "7": TRIM_OK
+    "8": OVER_TRIMMED
+  # PROVISIONAL en 6, 7 y 8 (multietiqueta pendiente del tutor), como en la tanda 1.
+  daño_fisico:
+    "0": PHYSICAL_OK
+    "1": PHYSICAL_OK
+    "2": PHYSICAL_OK
+    "3": PHYSICAL_OK
+    "4": PHYSICAL_OK
+    "5": TORN_LEAF
+    "6": BRUISE_CRUSH
+    "7": BRUISE_CRUSH
+    "8": BRUISE_CRUSH
+  daño_bio:
+    "0": BIO_OK
+    "1": BIO_OK
+    "2": BIO_OK
+    "3": BIO_OK
+    "4": BIO_OK
+    "5": BIO_OK
+    "6": BIO_OK
+    "7": BIO_OK
+    "8": BIO_OK
+
+# Cualquier estado "<N>h": corte y recorte heredan el estado 0 de su variedad. daño_bio queda
+# BIO_OK aquí, pero lo sustituye la columna de podredumbre (abajo).
+envejecimiento:
+  corte: estado_0
+  recorte: estado_0
+  daño_fisico: PHYSICAL_OK
+  daño_bio: BIO_OK
+
+# "¿Podredumbre visible?" de la hoja -> etiqueta de daño_bio en todas las tomas de la sesión
+# (también en el estado 0). Se aplica después de por_estado/envejecimiento y antes de la
+# visibilidad; un CSV de excepciones, si lo hubiera, ganaría. Celda vacía o texto distinto de
+# sí/si/no = error con la fila. Claves entre comillas: sin ellas YAML lee no como False.
+podredumbre:
+  columna: podredumbre
+  grupo: daño_bio
+  "sí": ROT_DECAY
+  "no": BIO_OK
+
+# PROVISIONAL (criterio USDA, pendiente de validar con el tutor), igual que la tanda 1:
+# 0-2 OK, 3-4 LIGHT, 5 o más MAJOR. Recuento vacío -> NO_VISIBLE y aviso.
+recuentos:
+  leve_desde: 3
+  grave_desde: 5
+  palabras:
+    todas: 5
+  grupos:
+    hojas_ext:
+      columna: hojas_danadas
+      etiquetas: [OUTER_LEAVES_OK, OUTER_DAMAGE_LIGHT, OUTER_DAMAGE_MAJOR]
+    color:
+      columna: hojas_amarillas
+      etiquetas: [COLOR_FRESH_OK, YELLOW_BROWN_LIGHT, YELLOW_BROWN_MAJOR]
+
+# Visibilidad (matriz grupo x vista), igual que la tanda 1.
+visibilidad:
+  corte: [B]
+  recorte: [C, F, G, B]
+  hojas_ext: [C, F, G, B]
+  color: [C, F, G, B]
+  daño_fisico: [C, F, G]
+  daño_bio: [C, F, G, B]
+
+no_se_ve:
+  grupo: daño_fisico
+  sin_defecto: PHYSICAL_OK
+
+# Mismos textos del desplegable que la tanda 1. LIMITACIÓN (decisión del autor): "Solo en
+# alguna vista" se lee como sí.
+se_ve_dano:
+  "sí": ["Sí, bien", "Solo en alguna vista"]
+  "no": ["No se ve"]

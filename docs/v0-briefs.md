@@ -551,6 +551,90 @@ Las etiquetas de `metadata.csv` no cambian, porque salen de la hoja y de las exc
 
 **Pruebas** (`tests/scripts/test_renombre_fotos.py`, fotos sintéticas): secuencia de 16 nombres en orden; `--aplicar` con `--lechugas` ordena por EXIF y copia 16; 15 o 17 fotos dan error; `--lechugas` no válido (minúsculas, sin 3 cifras, repetida, vacía, separador `;`) y `--lechugas` sin `--estado` dan error sin escribir nada; `--estado 0` con `--lechugas`; carpeta `estado0` con otro estado, o carpeta `48h` con `--estado 0`, da error. Para que el auxiliar de pruebas dé 16 fotos distintas, el paso de color pasa de 30 a 15 (con 30 se pasaba de 255 y las últimas salían iguales). Las pruebas que ya había pasan sin cambios. Los JPG de la tanda 2 aún no se han generado: lo hace el autor tras el merge.
 
+## Tarea v1-08: ingesta de la tanda 2 y etapa2_v3
+
+**Rama:** `v1/08-ingesta-tanda2`
+
+**Datos (fuera del repositorio).** 128 JPG en `data/raw/propio/tanda2` de LI-006, LI-007 (iceberg), LB-006 y LB-007 (`batavia` en el código; son mantecosas), en 8 estados: 0 (4 dic), 48h, 72h, 120h, 144h, 168h, 192h y 216h (13 dic). Antes de la ingesta, el autor renombró `LI-00_168h_G.jpg` a `LI-007_168h_G.jpg` (su MD5 era el de esa foto en `_revision/168h/plan.csv`). En la hoja corrigió la podredumbre de LB-007 a 48h y 72h y revisó los recuentos de LI-007 en 120h, 144h y 168h.
+
+**Ingesta** (`src/data/propio.py`, `configs/datasets/propio_tanda2.yaml`)
+- `propio_tanda2.yaml` es una copia de la tanda 1 con las mismas reglas: recuentos USDA 3/5 provisionales, matriz de visibilidad, alias de «¿Se ve el daño en las fotos?», estados y envejecimiento. Lo que cambia: `sesion: tanda2`, las rutas, `hoja_nombre: Hoja1` y la conservación `ambiente` de las cuatro lechugas. No tiene CSV de excepciones.
+- Clave opcional nueva `podredumbre` (`columna`, `grupo`, `"sí"`, `"no"`). En la tanda 2, «¿Podredumbre visible?» Sí → `ROT_DECAY` y No → `BIO_OK` en `daño_bio`, en todas las tomas y vistas.
+  - Se aplica después de `por_estado`/`envejecimiento` y antes de la visibilidad. Un CSV de excepciones, si lo hubiera, ganaría.
+  - Se lee con `leer_se_ve` sin alias (sí, si o no). Una celda vacía o con otro texto es un error con su fila: no se adivina.
+  - Solo admite grupos de `por_estado`, no de recuentos, y etiquetas del grupo. «no» sin comillas da error.
+  - Nuevos campos `Reglas.podredumbre` y `FilaHoja.podredumbre` (con valor por defecto). Sin la clave, el piloto y la tanda 1 no cambian.
+- Clave opcional nueva `condiciones` (texto libre): «bolsa de plástico hermética con papel mojado, temperatura ambiente». Va a `informe.json` y a la consola. **El esquema de metadata.csv no cambia**: allí va `conservacion: ambiente` y `temperatura_c` queda vacía (no hay dato). Sin la clave, el informe no lleva `condiciones`, así que los de piloto y tanda 1 quedan iguales.
+- Fotos con los mismos bytes: ya daba error `fotos_repetidas` (v1-07). Se añade una prueba con la config de la tanda 2.
+
+**Resultado de la ingesta:**
+- 128 fotos, 32 tomas completas de 4 vistas y 0 excepciones. Las 1681 filas que ya había en `metadata.csv` no cambian, y una segunda ejecución deja `metadata.csv` y `data/processed/propio_tanda2` iguales.
+- Referencia por toma (`combinar_toma` + `aggregate`): tanda 2 da 5 ACCEPT, 0 REVIEW y 27 NON-CONFORMING. Las 16 tomas de batavia salen NON-CONFORMING por `ROOT_REMAINS`, heredado del estado 0.
+- Las 14 lechugas (piloto 8/10/2, tanda1 8/24/10, tanda2 5/0/27) suman 21 ACCEPT, 34 REVIEW y 39 NON-CONFORMING en 94 tomas.
+
+**Dataset `etapa2_v3`** (`configs/datasets/etapa2_v3.yaml`)
+- Es una copia de etapa2_v2 con la sesión `tanda2: data/processed/propio_tanda2` y la salida `data/processed/etapa2_v3`. Mismo RF-DETR de exp002, umbral 0.5, recorte, dHash, semilla y fuentes públicas.
+- No se tocan `etapa2_v2.yaml`, `data/processed/etapa2_v2` (con `caracteristicas/`) ni `runs/exp008-repeticion/folds.json`. Se comprobó con sha256 antes y después.
+- **Grupo revisado como «no duplicados»** (decisión del autor, cambio sobre el brief).
+  - La primera construcción paró por la regla de la v2-04: el dHash juntaba por cadena cuatro recortes propios de dos lechugas, `propio_000317, 000337, 000345, 000361`. Son las vistas C de LI-006 48h y 120h y de LI-007 0 y 192h.
+  - Son cuatro HEIC distintos, con MD5 distintos. Con la foto entera, la distancia dHash mínima es 8. El autor revisó las fotos: cada una es de la lechuga y el estado de su nombre.
+  - Nueva clave opcional `duplicados.no_duplicados` (`leer_no_duplicados`, `RevisionDuplicados`): una lista de `{recortes, motivo}`. Cada entrada pide al menos dos `recorte_id` distintos y un motivo no vacío, y un id no puede estar en dos entradas.
+  - En `resolver_duplicados`, un grupo entre lechugas no da error solo si sus propias son **exactamente** esos `recorte_id`. Con uno de más o de menos sigue siendo error, igual que cualquier otro grupo. Las propias del grupo aceptado no se quitan; sus copias públicas, si las hubiera, sí.
+  - El grupo aceptado sale con sus lechugas, la distancia y el motivo en `informe.json → duplicados.no_duplicados` y en la consola. Un grupo de la lista que no aparece va a `no_duplicados_sin_usar` y da un aviso, porque puede indicar que cambió la numeración.
+  - Sin la clave (v1, v2) el resumen no cambia.
+- **Resultado:**
+  - 375 recortes propios en `cv` (79 del piloto, 168 de tanda1 y 128 de tanda2), con BIO_OK 255 y ROT_DECAY 120.
+  - Las fuentes públicas son idénticas a v2: yssp 4789/1044/491 y phs 5316/1791/948 en train/valid/test, con los mismos 1686 recortes quitados por duplicado.
+  - Las 247 propias que ya estaban en v2 tienen la misma fila y la misma imagen, byte a byte.
+  - Sin detección (imagen entera): LB-002_0_G y LB-002_6_C, como en v2, más LB-006_0_B de la tanda 2.
+  - El grupo revisado sale en `informe.json` con Hamming <= 4.
+
+**Pliegues** (`src/train/etapa2/folds.py`, `configs/folds/etapa2_v3_k7.json`)
+- `python -m src.train.etapa2.folds --dataset data/processed/etapa2_v3 --k 7 --semilla 42 --salida configs/folds/etapa2_v3_k7.json [--comprobar]`.
+- Usa las mismas funciones que la CV: `variedades_de`, `lechugas_con_rot` y `crear_folds`. El algoritmo no cambia: con 7 iceberg, 7 batavia y K=7 deja una de cada variedad por pliegue y separa las 6 lechugas con `ROT_DECAY`.
+- Es más estricto que la CV: cualquier aviso es un error, y no sobrescribe un archivo con otro reparto.
+- El JSON va en el repositorio porque solo lleva lechuga_id y variedad. Sirve como reparto fijo para `folds_de`.
+- **Reparto** (con el `recortes.csv` real, igual que la simulación del plan; sin avisos):
+
+  | Pliegue | Prueba |
+  |---|---|
+  | 1 | LB-006, LI-004 |
+  | 2 | LB-005, LI-002 |
+  | 3 | LB-002, LI-005 |
+  | 4 | LB-004, LI-007 |
+  | 5 | LB-003, LI-006 |
+  | 6 | LB-001, LI-003 |
+  | 7 | LB-007, LI-001 |
+
+  Cada pliegue tiene una iceberg y una mantecosa, y como mucho una lechuga con `ROT_DECAY`; el pliegue 6 no tiene ninguna.
+
+**Pruebas:**
+- `tests/data/test_propio.py`:
+  - el YAML de la tanda 2 tiene las mismas reglas que el de la tanda 1;
+  - siete formas no válidas de `podredumbre`, y `condiciones` que no es texto;
+  - una ingesta sintética con Sí, Si y No: las condiciones van al informe y no al CSV;
+  - una celda vacía o desconocida da error con la fila y no escribe nada;
+  - una excepción gana a la columna;
+  - la tanda 1 no lee la columna ni cambia su informe;
+  - dos fotos idénticas en la tanda 2 dan error.
+- `tests/data/test_dataset_etapa2.py`:
+  - etapa2_v3 es v2 más la tanda 2 y la lista de revisados;
+  - el grupo revisado no da error, no se quita nada y sale con el motivo en el resumen y en la consola;
+  - otro grupo entre lechugas sigue dando error aunque haya revisados;
+  - un grupo con un recorte de más o de menos da error;
+  - un revisado que no aparece da aviso;
+  - sin la clave, el resumen no cambia;
+  - nueve formas no válidas de `no_duplicados`;
+  - v3 lista los cuatro `recorte_id` y v2 ninguno.
+- `tests/pipeline/test_config_lechuga.py`: el detector y el recorte del pipeline coinciden también con v3.
+- `tests/train/etapa2/test_folds.py`:
+  - 14 lechugas con K=7 dan 1+1 por pliegue y como mucho 1 con rot, con un reparto determinista;
+  - los avisos son un error;
+  - no se sobrescribe un reparto distinto;
+  - la CLI con `--comprobar` no escribe.
+
+**Fuera del alcance:** apuntar `etapa2_effb0_cv.yaml` y los revisores a etapa2_v3 con K=7 y la tanda 2 en `entradas`.
+
 ---
 
 ## Registro de experimentos

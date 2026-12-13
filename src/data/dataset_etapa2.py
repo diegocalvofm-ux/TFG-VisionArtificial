@@ -124,7 +124,9 @@ _PASO_PROGRESO = 500  # cada cuántas imágenes se avisa del progreso
 
 _CLAVES_RAIZ = ("salida", "semilla", "recorte", "duplicados", "fuentes")
 _CLAVES_RECORTE = ("margen", "lado_px", "calidad_jpeg", "min_lado_px")
-_CLAVES_DUPLICADOS = ("umbral_hamming", "giros_y_espejos", "prioridad_particiones")
+_CLAVES_DUPLICADOS = ("umbral_hamming", "giros_y_espejos", "prioridad_particiones",
+                      "no_duplicados")
+_OBLIGATORIAS_DUPLICADOS = _CLAVES_DUPLICADOS[:3]  # no_duplicados es opcional
 _CLAVES_PROPIO = ("tipo", "imagenes", "metadata", "sesion", "sesiones", "detector",
                   "control_lado_px", "particion")  # fmt: skip
 _OBLIGATORIAS_PROPIO = ("tipo", "metadata", "detector", "control_lado_px")
@@ -149,10 +151,19 @@ class ParametrosRecorte:
 
 
 @dataclass(frozen=True)
+class RevisionDuplicados:
+    """Un grupo de recortes propios que el dHash junta y una persona ha revisado: NO son copias."""
+
+    recortes: frozenset[str]  # recorte_id exactos del grupo
+    motivo: str
+
+
+@dataclass(frozen=True)
 class ParametrosDuplicados:
     umbral_hamming: int
     giros_y_espejos: bool
     prioridad_particiones: tuple[str, ...]  # de más a menos prioridad
+    no_duplicados: tuple[RevisionDuplicados, ...] = ()  # grupos revisados a mano (v1-08)
 
 
 @dataclass(frozen=True)
@@ -244,6 +255,53 @@ def _comprobar_claves(bloque: dict, validas, prefijo: str, obligatorias=None) ->
               if c not in bloque]  # fmt: skip
     if faltan:
         raise ValueError(f"faltan claves: {', '.join(faltan)}")
+
+
+def leer_no_duplicados(valor) -> tuple[RevisionDuplicados, ...]:
+    """``duplicados.no_duplicados`` (opcional): grupos revisados a mano que NO son duplicados.
+
+    En lenguaje llano: el dHash puede juntar fotos distintas que se parecen mucho (en la
+    tanda 2, vistas cenitales de dos icebergs). Si junta propias de lechugas distintas, la
+    construcción para con un error. Cuando una persona ha mirado las fotos y confirma que cada
+    una es de la lechuga que dice su nombre, ese grupo se apunta aquí con los ``recorte_id``
+    EXACTOS y un motivo::
+
+        no_duplicados:
+          - recortes: [propio_000317, propio_000337, propio_000345, propio_000361]
+            motivo: "..."
+
+    Cada entrada necesita al menos dos ``recorte_id`` distintos y un motivo no vacío, y un
+    ``recorte_id`` no puede estar en dos entradas. Sin la clave devuelve ``()``.
+    """
+    if valor is None:
+        return ()
+    if not isinstance(valor, list):
+        raise ValueError("duplicados.no_duplicados: debe ser una lista de {recortes, motivo}")
+    revisados, vistos = [], {}
+    for posicion, entrada in enumerate(valor, start=1):
+        donde = f"duplicados.no_duplicados[{posicion}]"
+        if not isinstance(entrada, dict):
+            raise ValueError(f"{donde}: cada entrada lleva recortes y motivo")
+        sobran = [str(c) for c in entrada if c not in ("recortes", "motivo")]
+        if sobran:
+            raise ValueError(f"{donde}: claves desconocidas: {', '.join(sobran)}")
+        recortes = entrada.get("recortes")
+        if (not isinstance(recortes, list) or len(recortes) < 2
+                or not all(isinstance(r, str) and r.strip() for r in recortes)):  # fmt: skip
+            raise ValueError(f"{donde}: 'recortes' debe ser una lista de al menos dos recorte_id")
+        repetidos = sorted({r for r in recortes if recortes.count(r) > 1})
+        if repetidos:
+            raise ValueError(f"{donde}: recorte_id repetido: {', '.join(repetidos)}")
+        motivo = entrada.get("motivo")
+        if not isinstance(motivo, str) or not motivo.strip():
+            raise ValueError(f"{donde}: falta el 'motivo' (por qué no son duplicados)")
+        for recorte in recortes:
+            if recorte in vistos:
+                raise ValueError(f"duplicados.no_duplicados: {recorte} está en las entradas "
+                                 f"{vistos[recorte]} y {posicion}")  # fmt: skip
+            vistos[recorte] = posicion
+        revisados.append(RevisionDuplicados(frozenset(recortes), motivo.strip()))
+    return tuple(revisados)
 
 
 def _tope(valor, clave: str) -> dict[str, int | None]:
@@ -409,7 +467,7 @@ def _validar(config: dict, ruta: Path, raiz: Path) -> ConfigEtapa2:
     if calidad > 100:
         raise ValueError(f"recorte.calidad_jpeg: debe estar entre 1 y 100 (llegó {calidad})")
     duplicados = _bloque(config["duplicados"], "duplicados")
-    _comprobar_claves(duplicados, _CLAVES_DUPLICADOS, "duplicados")
+    _comprobar_claves(duplicados, _CLAVES_DUPLICADOS, "duplicados", _OBLIGATORIAS_DUPLICADOS)
     umbral = _entero(duplicados["umbral_hamming"], "duplicados.umbral_hamming", 0)
     if umbral > 64:
         raise ValueError(f"duplicados.umbral_hamming: una huella tiene 64 bits (llegó {umbral})")
@@ -452,6 +510,7 @@ def _validar(config: dict, ruta: Path, raiz: Path) -> ConfigEtapa2:
             umbral_hamming=umbral,
             giros_y_espejos=_booleano(duplicados["giros_y_espejos"], "duplicados.giros_y_espejos"),
             prioridad_particiones=tuple(prioridad),
+            no_duplicados=leer_no_duplicados(duplicados.get("no_duplicados")),
         ),
         fuentes=tuple(fuentes),
     )
@@ -1024,6 +1083,13 @@ def resolver_duplicados(
     de otras particiones (públicos), se quitan esos y se apuntan en ``propias_con_publicas``. Si
     el grupo junta propias ``cv`` de lechugas distintas, es un error (``ValueError``): podrían
     caer en pliegues distintos y una lechuga "vista" se colaría en la prueba de otra.
+
+    Excepción (``no_duplicados``): si las propias del grupo son EXACTAMENTE los ``recorte_id``
+    de un grupo revisado a mano, no es error. Se tratan como cualquier propia ``cv`` (no se
+    quitan; sus copias públicas, sí) y se anotan con su motivo en ``no_duplicados``. Un grupo
+    con un recorte de más o de menos sigue siendo error, y un grupo revisado que no aparece se
+    anota en ``no_duplicados_sin_usar`` (da un aviso). Sin ``no_duplicados`` en el YAML, el
+    resumen no lleva esas dos claves.
     """
     pares = pares_cercanos([c.huellas for c in recortes], parametros.umbral_hamming)
     grupos = agrupar(len(recortes), pares)
@@ -1036,6 +1102,8 @@ def resolver_duplicados(
         fuente, particion = celda
         return parametros.prioridad_particiones.index(particion), orden_fuentes.index(fuente)
 
+    revisados = {r.recortes: r for r in parametros.no_duplicados}
+    usados: list[dict] = []
     quitar: set[str] = set()
     cruzan, dentro, con_publicas, entre_lechugas = [], [], [], []
     for n, grupo in enumerate(grupos):
@@ -1043,7 +1111,12 @@ def resolver_duplicados(
         propias = [c for c in miembros if c.particion == PARTICION_CV]
         if propias:
             lechugas = sorted({c.lechuga_id for c in propias})
-            if len(lechugas) > 1:
+            ids = frozenset(c.recorte_id for c in propias)
+            if len(lechugas) > 1 and ids in revisados:
+                usados.append({"recortes": sorted(ids), "lechugas": lechugas,
+                               "distancia_max": distancia_max[n],
+                               "motivo": revisados[ids].motivo})  # fmt: skip
+            elif len(lechugas) > 1:
                 entre_lechugas.append(f"{', '.join(c.recorte_id for c in propias)} (lechugas "
                                       f"{', '.join(lechugas)})")  # fmt: skip
                 continue
@@ -1095,18 +1168,35 @@ def resolver_duplicados(
             "detalle": dentro,
         },
     }
+    if parametros.no_duplicados:
+        encontrados = {frozenset(u["recortes"]) for u in usados}
+        resumen["no_duplicados"] = usados
+        resumen["no_duplicados_sin_usar"] = [sorted(r.recortes) for r in parametros.no_duplicados
+                                             if r.recortes not in encontrados]  # fmt: skip
     return quitar, resumen
 
 
 def avisos_duplicados(resumen: dict) -> list[str]:
-    """Aviso si se quitaron recortes públicos por ser copia de una foto propia ``cv``."""
+    """Avisos de los duplicados: recortes públicos quitados por ser copia de una foto propia
+    ``cv`` y grupos de ``no_duplicados`` del YAML que no han aparecido (¿cambió la numeración?)."""
+    avisos = []
     grupos = resumen.get("propias_con_publicas") or []
-    if not grupos:
-        return []
-    quitados = sum(len(g["quitados"]) for g in grupos)
-    return [f"{quitados} recorte(s) público(s) quitados por ser copia de una foto propia sin "
-            f"partición fija ({len(grupos)} grupo(s)): ver duplicados.propias_con_publicas en "
-            "informe.json"]  # fmt: skip
+    if grupos:
+        quitados = sum(len(g["quitados"]) for g in grupos)
+        avisos.append(f"{quitados} recorte(s) público(s) quitados por ser copia de una foto propia "
+                      f"sin partición fija ({len(grupos)} grupo(s)): ver "
+                      "duplicados.propias_con_publicas en informe.json")  # fmt: skip
+    for recortes in resumen.get("no_duplicados_sin_usar") or []:
+        avisos.append(f"el grupo de duplicados.no_duplicados {', '.join(recortes)} no ha "
+                      "aparecido: revisa si la numeración de los recortes ha cambiado")  # fmt: skip
+    return avisos
+
+
+def lineas_no_duplicados(resumen: dict) -> list[str]:
+    """Líneas de consola de los grupos revisados a mano que se han aceptado (con su motivo)."""
+    return [f"  revisado, no son duplicados: {', '.join(g['recortes'])} (lechugas "
+            f"{', '.join(g['lechugas'])}, Hamming <= {g['distancia_max']}): {g['motivo']}"
+            for g in resumen.get("no_duplicados") or []]  # fmt: skip
 
 
 # --- recortes.csv --------------------------------------------------------------------------
@@ -1331,6 +1421,7 @@ def formatear_informe(informe: dict) -> str:
             quitados = sum(len(g["quitados"]) for g in con_publicas)
             lineas.append(f"  copias públicas de fotos propias (cv): {len(con_publicas)} grupos, "
                           f"{quitados} recortes públicos quitados")  # fmt: skip
+        lineas += lineas_no_duplicados(duplicados)
     lineas += [f"  AVISO: {aviso}" for aviso in informe["avisos"]]
     return "\n".join(lineas)
 

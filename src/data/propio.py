@@ -66,9 +66,11 @@ _CLAVES = frozenset(
     ("fuente", "sesion", "licencia", "dispositivo", "fotos", "hoja", "hoja_nombre",
      "excepciones", "salida", "columnas", "variedades", "vistas", "conservacion", "estados",
      "serie", "estado_0", "por_estado", "envejecimiento", "recuentos", "visibilidad", "no_se_ve",
-     "se_ve_dano")
+     "se_ve_dano", "podredumbre", "condiciones")
 )  # fmt: skip
-_OPCIONALES = frozenset(("dispositivo", "excepciones", "envejecimiento", "se_ve_dano"))
+_OPCIONALES = frozenset(
+    ("dispositivo", "excepciones", "envejecimiento", "se_ve_dano", "podredumbre", "condiciones")
+)
 # Estado de envejecimiento genérico en el nombre de la foto: 24h, 72h, 100h (sin ceros delante).
 _CODIGO_ENVEJECIMIENTO = re.compile(r"[1-9][0-9]*h")
 # Forma <N>h de un código escrito a mano en 'estados' (para detectar que choca con la genérica).
@@ -108,6 +110,9 @@ class Reglas:
     se_ve_alias: dict[str, bool]  # texto normalizado de "¿Se ve el daño?" -> respuesta ({}: no)
     patron_lechuga: re.Pattern
     patron_nombre: re.Pattern  # nombre de archivo sin extensión, con grupos lechuga/estado/letra
+    # (columna, grupo, etiqueta si "sí", etiqueta si "no") de "¿Podredumbre visible?"; None = no
+    podredumbre: tuple[str, str, str, str] | None = None
+    condiciones: str = ""  # condiciones de la sesión (texto libre, solo para el informe)
 
 
 @dataclass(frozen=True)
@@ -149,6 +154,7 @@ class FilaHoja:
     recuentos: dict[str, int | None]  # columna de recuento -> número (None = desconocido)
     se_ve: bool | None  # respuesta a "¿Se ve el daño en las fotos?"
     notas: str
+    podredumbre: bool | None = None  # "¿Podredumbre visible?" (None si el YAML no la usa)
 
 
 @dataclass(frozen=True)
@@ -514,6 +520,59 @@ def _validar_se_ve(config: dict) -> dict[str, bool]:
     return alias
 
 
+def _validar_podredumbre(
+    config: dict, columnas: dict[str, str], por_estado: dict
+) -> tuple[str, str, str, str] | None:
+    """``podredumbre`` (opcional): una columna sí/no de la hoja que fija un grupo por toma.
+
+    En lenguaje llano: en la tanda 2 la hoja dice en cada toma si hay podredumbre visible. Esta
+    clave dice qué columna es, a qué grupo afecta y qué etiqueta pone con "sí" y con "no"::
+
+        podredumbre:
+          columna: podredumbre   # clave de 'columnas'
+          grupo: daño_bio
+          "sí": ROT_DECAY
+          "no": BIO_OK
+
+    El grupo tiene que salir de ``por_estado`` (no de un recuento: entonces dos reglas
+    decidirían el mismo grupo) y las dos etiquetas tienen que ser de ese grupo. Las claves
+    "sí" y "no" van entre comillas (sin ellas YAML lee no como False). Devuelve
+    ``(columna, grupo, etiqueta_si, etiqueta_no)`` o ``None`` si no está la clave.
+    """
+    crudo = config.get("podredumbre")
+    if crudo is None:
+        return None
+    if not isinstance(crudo, dict):
+        raise _error("podredumbre: debe ser un diccionario con columna, grupo, \"sí\" y \"no\"")
+    respuestas: dict[bool, str] = {}
+    for clave, valor in crudo.items():
+        if clave in ("columna", "grupo"):
+            continue
+        normalizada = normalizar(clave) if isinstance(clave, str) else None
+        if normalizada not in RESPUESTAS_SE_VE:
+            raise _error(
+                f"podredumbre: clave '{clave}' no válida (usa columna, grupo, sí y no; sí y no "
+                "entre comillas: sin ellas YAML lee no como False)"
+            )
+        respuestas[RESPUESTAS_SE_VE[normalizada]] = valor
+    faltan = [c for c in ("columna", "grupo") if c not in crudo]
+    faltan += [nombre for valor, nombre in ((True, "sí"), (False, "no")) if valor not in respuestas]
+    if faltan:
+        raise _error(f"podredumbre: faltan las claves {', '.join(faltan)}")
+    columna, grupo = crudo["columna"], crudo["grupo"]
+    if columna not in columnas:
+        raise _error(f"podredumbre: la columna '{columna}' no está en 'columnas'")
+    if grupo not in GROUPS:
+        raise _error(f"podredumbre: grupo '{grupo}' no existe (válidos: {', '.join(GROUPS)})")
+    if grupo not in por_estado:
+        raise _error(
+            f"podredumbre: el grupo '{grupo}' sale de recuentos; solo valen grupos de por_estado"
+        )
+    for etiqueta in respuestas.values():
+        _comprobar_etiqueta(grupo, etiqueta, "podredumbre")
+    return columna, grupo, respuestas[True], respuestas[False]
+
+
 def validar_reglas(config: dict) -> Reglas:
     """Comprueba las reglas de etiquetado del YAML (sin mirar el disco) y las devuelve listas.
 
@@ -542,6 +601,10 @@ def validar_reglas(config: dict) -> Reglas:
         raise _error(f"faltan grupos en por_estado o en recuentos: {', '.join(faltan)}")
     visibilidad = _validar_visibilidad(config, vistas)
     se_ve_alias = _validar_se_ve(config)
+    podredumbre = _validar_podredumbre(config, columnas, por_estado)
+    condiciones = config.get("condiciones")
+    if condiciones is not None and not isinstance(condiciones, str):
+        raise _error("'condiciones' debe ser un texto (las condiciones de la sesión)")
 
     crudo = _diccionario(config, "no_se_ve")
     grupo, sin_defecto = crudo.get("grupo"), crudo.get("sin_defecto")
@@ -584,6 +647,8 @@ def validar_reglas(config: dict) -> Reglas:
         se_ve_alias=se_ve_alias,
         patron_lechuga=patron_lechuga,
         patron_nombre=patron_nombre,
+        podredumbre=podredumbre,
+        condiciones="" if condiciones is None else condiciones.strip(),
     )
 
 
@@ -765,6 +830,8 @@ def filas_de_hoja(
     - la variedad, si viene, tiene que coincidir con la del prefijo de la lechuga;
     - los recuentos se leen con ``leer_recuento`` (vacío = desconocido) y "¿Se ve el daño?" con
       ``leer_se_ve``, con los alias de ``se_ve_dano`` si el YAML los tiene;
+    - si el YAML tiene ``podredumbre``, su columna se lee como sí/no (``leer_se_ve`` sin alias);
+      vacía o con otro texto es un error: no se adivina si había podredumbre;
     - una lechuga no puede tener dos filas del mismo estado.
 
     Los errores nombran la fila de Excel y la columna para poder corregirlos en la hoja.
@@ -814,6 +881,16 @@ def filas_de_hoja(
             se_ve = leer_se_ve(cruda["se_ve_dano"], reglas.se_ve_alias)
         except ValueError as error:
             problemas.append(f"'{reglas.columnas['se_ve_dano']}': {error}")
+        podredumbre = None
+        if reglas.podredumbre is not None:
+            cabecera = reglas.columnas[reglas.podredumbre[0]]
+            try:
+                podredumbre = leer_se_ve(cruda[reglas.podredumbre[0]])
+            except ValueError as error:
+                problemas.append(f"'{cabecera}': {error}")
+            else:
+                if podredumbre is None:
+                    problemas.append(f"'{cabecera}' vacía (pon sí o no)")
         if problemas:
             errores += [f"hoja, fila {numero}: {problema}" for problema in problemas]
             continue
@@ -835,6 +912,7 @@ def filas_de_hoja(
                 recuentos=recuentos,
                 se_ve=se_ve,
                 notas=texto_celda(cruda["notas"]),
+                podredumbre=podredumbre,
             )
         )
     return filas, ignoradas, errores
@@ -913,6 +991,8 @@ def etiquetas_de_estado(fila: FilaHoja, reglas: Reglas) -> tuple[dict[str, str],
     Los grupos de ``recuentos`` miran el número de la hoja: menos de ``leve_desde`` es la
     primera etiqueta (sin daño), desde ``leve_desde`` la segunda (leve) y desde ``grave_desde``
     la tercera (grave). Un recuento desconocido deja el grupo en ``NO_VISIBLE``.
+    Si el YAML tiene ``podredumbre``, su respuesta de la hoja (sí/no) sustituye después la
+    etiqueta de su grupo (en la tanda 2: ROT_DECAY o BIO_OK en ``daño_bio``).
     """
     etiquetas = {}
     for grupo in reglas.por_estado:
@@ -920,6 +1000,9 @@ def etiquetas_de_estado(fila: FilaHoja, reglas: Reglas) -> tuple[dict[str, str],
         if etiqueta == HEREDA_ESTADO_0:
             etiqueta = reglas.estado_0[fila.variedad][grupo]
         etiquetas[grupo] = etiqueta
+    if reglas.podredumbre is not None and fila.podredumbre is not None:
+        _, grupo, si, no = reglas.podredumbre
+        etiquetas[grupo] = si if fila.podredumbre else no
     desconocidos = []
     for grupo, (columna, (sin_dano, leve, grave)) in reglas.recuentos.items():
         numero = fila.recuentos[columna]
@@ -1211,6 +1294,8 @@ def construir_informe(
     sin fotos, las ignoradas por guiones, los recuentos desconocidos, los "No" que no cambian
     nada por no haber defecto, el número de excepciones, la distribución de etiquetas por grupo
     (todas, también las que salen 0 veces) y de la salida global, y los avisos generales.
+    Si el YAML trae ``condiciones``, van en la clave ``condiciones``; si no, la clave no sale
+    (así el informe del piloto y de la tanda 1 no cambia).
     """
     distribucion = {g: dict.fromkeys((*GROUPS[g], NO_VISIBLE), 0) for g in GROUPS}
     niveles = dict.fromkeys(GLOBAL_LEVELS, 0)
@@ -1218,7 +1303,7 @@ def construir_informe(
         for grupo, etiqueta in etiquetas_foto.items():
             distribucion[grupo][etiqueta] += 1
         niveles[aggregate(etiquetas_foto, tabla).level] += 1
-    return {
+    informe = {
         "fuente": reglas.fuente,
         "sesion": reglas.sesion,
         "config": config,
@@ -1245,6 +1330,9 @@ def construir_informe(
         "salida_global": niveles,
         "avisos": list(avisos),
     }
+    if reglas.condiciones:
+        informe["condiciones"] = reglas.condiciones
+    return informe
 
 
 def formatear_informe(informe: dict) -> str:
@@ -1252,8 +1340,10 @@ def formatear_informe(informe: dict) -> str:
     lineas = [
         f"Ingesta de fotos propias (fuente {informe['fuente']}, sesión {informe['sesion']})",
         f"  fotos: {informe['fotos']} de {informe['lechugas']} lechugas",
-        "  fotos por lechuga y estado:",
     ]
+    if informe.get("condiciones"):
+        lineas.append(f"  condiciones: {informe['condiciones']}")
+    lineas.append("  fotos por lechuga y estado:")
     por_lechuga = defaultdict(list)
     for toma in informe["fotos_por_lechuga_estado"]:
         por_lechuga[toma["lechuga"]].append(f"{toma['estado']} ({toma['fotos']})")
