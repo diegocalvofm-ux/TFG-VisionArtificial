@@ -730,6 +730,64 @@ Las etiquetas de `metadata.csv` no cambian, porque salen de la hoja y de las exc
   - `main` sin rutas absolutas.
 - `tests/test_notebook_cv.py` y `tests/test_notebook_etapa2.py`: parámetros nuevos. Las celdas f y g se prueban ejecutando `src.utils.zips` de verdad con ZIP hechos con `\`; un ZIP sin `recortes.csv` o sin una sesión para sin escribir nada.
 
+## Tarea v4-01: modelo final de la etapa 2
+
+**Rama:** `v4/01-modelo-final`
+
+**Objetivo.** Entrenar el sistema final (decisión cerrada del 14 dic): EfficientNet-B0 con la configuración exacta de exp013, una sola vez, con las 14 lechugas propias (piloto, tanda1 y tanda2) en train, sin CV ni lechugas de prueba. La validación y la selección del checkpoint son las de cada pliegue de exp013: el último punto (época 15) y valid (yssp/phs) solo para vigilar. El modelo queda congelado y trazable. Se lanza en Colab como exp016-modelo-final.
+
+**Por qué hacía falta código.** No bastaba con una config nueva. El entrenamiento normal (`ejecutar`) rechaza las filas `cv` de etapa2_v3 y elige `mejor.pt` con valid. Solo `--cv-lechuga` aceptaba `cv`, y exige pliegues con prueba.
+
+**Config** `configs/train/etapa2_effb0_final_v3.yaml`
+- Copia de `etapa2_effb0_cv_v3.yaml`: se quita la sección `validacion_cruzada` y se añade `modelo_final: {seleccion: ultimo, valid_informativa: true}`. Lo demás es idéntico (dataset etapa2_v3, 15 épocas, sobremuestreo x5, `inv_raiz`, aumentos, semilla 42, smoke).
+- Solo cambian dos comentarios de `datos`, que hablaban de pliegues.
+
+**Código**
+- `src/train/etapa2/config.py`: sección opcional `modelo_final` (`ConfigModeloFinal`), validada como las demás. `SELECCIONES` pasa aquí desde `entrenar.py`. `a_diccionario()` solo la escribe si existe, así que la huella de las configs de CV, y la de exp013, no cambia.
+- `src/train/etapa2/final.py` (nuevo), `ejecutar_final` sigue el camino de un pliegue de exp013 con la prueba vacía:
+  1. `cv.tabla_pliegue(tabla, [], fuente)` (todas las propias a train, las públicas con su partición);
+  2. `preparar_desde_tabla(cv=True)`;
+  3. `entrenar_en_carpeta(seleccion, valid_por_epoca)` con los valores de `modelo_final`.
+- Antes de entrenar, `ejecutar_final` se para si:
+  - falta `modelo_final`;
+  - sobra `validacion_cruzada`;
+  - `reparto_propio` no es null;
+  - el exp-id no es válido;
+  - la ejecución ya existe en `runs/` o en `--copiar-a` (un modelo final no se pisa).
+- Además de lo de un pliegue, escribe:
+  - `modelo_final.json`:
+    - sha256 y bytes de `pesos/ultimo.pt`, y el punto final;
+    - `commit` y `dirty`;
+    - la ruta y el sha256 del YAML, el sha256 de `config_usada.yaml` y `cv.huella_config`;
+    - el sha256 de `recortes.csv` (el mismo que en exp013: `742144005a…`);
+    - las lechugas y los image_id propios de train, con su número;
+    - los recortes por fuente;
+    - avisos de smoke, dirty o sin commit.
+  - `train_recortes.csv`: `recorte_id, fuente, lechuga_id, image_id` de cada recorte de train, sin repetir el sobremuestreo.
+- Con `--copiar-a DIR`, copia `runs/<id>` a `DIR/<id>` y comprueba el sha256 de cada archivo. No se reanuda: es un solo entrenamiento (cada pliegue de exp013 tardó unos 2300 s en una T4).
+- `src/train/etapa2/entrenar.py`: flag `--final`. Es incompatible con `--cv-lechuga`, y `--copiar-a` vale con `--cv-lechuga` o con `--final`.
+- `src/train/etapa2/cv.py`: `huellas_carpeta` es el nombre público de `_archivos`.
+- No se ha tocado nada más del entrenamiento.
+
+**Pruebas**
+- `tests/config/test_configs_v3.py`: la config final difiere de la de exp013 exactamente en las claves de `validacion_cruzada` (quitadas) y en `modelo_final` (añadida). Se comprueba en el YAML crudo y en lo cargado. Además:
+  - la selección es `ultimo`;
+  - `valid_informativa` es la de exp013;
+  - la config de exp013 no gana `modelo_final`.
+- `tests/train/etapa2/test_etapa2_config.py`: sección `modelo_final` opcional, con su lectura y sus errores.
+- `tests/train/etapa2/test_etapa2_final.py`: entrena de verdad con el dataset sintético y el extractor diminuto. Comprueba que:
+  - todas las propias van a train;
+  - los datos son los de `datos_de_pliegue` con la prueba vacía;
+  - se guarda `ultimo.pt` y no `mejor.pt`, y valid se vigila;
+  - el sha256 es el de los pesos reales, y commit, config, dataset y lista de train coinciden con el dataset;
+  - no hay rutas absolutas;
+  - los avisos de smoke y de dirty salen;
+  - `--copiar-a` copia con el mismo sha256;
+  - se para en todos los casos previstos;
+  - `main --final` devuelve 0, y `--final` con `--cv-lechuga` da error.
+
+**Comprobado en local (CPU).** Smoke real con etapa2_v3: funciona y el sha256 de `recortes.csv` es el de exp013. Sin smoke, el train tiene las 14 lechugas (375 recortes propios, 11980 muestras por época con el x5); valid (2835) y test (1439) son los de cada pliegue de exp013. Notebooks sin tocar: las celdas de Colab se dan aparte.
+
 ---
 
 ## Registro de experimentos

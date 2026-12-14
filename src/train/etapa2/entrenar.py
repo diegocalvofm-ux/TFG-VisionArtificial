@@ -20,6 +20,11 @@ tienen datos en valid. El dataset solo se lee. Todo parámetro sale del YAML (``
 Con ``--cv-lechuga [K]`` (y opcionalmente ``--copiar-a DIR``) se hace la validación cruzada por
 lechuga (v2-04, ``cv_ejecutar.py``): K entrenamientos, uno por pliegue, con ``entrenar_en_carpeta``
 en modo ``ultimo`` (se usa la última época; valid no elige nada).
+
+Con ``--final`` (v4-01, ``final.py``) se entrena el modelo final: lo mismo que un pliegue de esa
+validación cruzada pero con todas las lechugas propias en train y sin prueba; la selección y la
+valid salen de la sección ``modelo_final`` del YAML. Deja además ``modelo_final.json`` (sha256 de
+los pesos, commit, config y lista de train) y ``train_recortes.csv``.
 """
 
 import argparse
@@ -42,7 +47,7 @@ from src.experimentos.privacidad import mostrar, sanear
 from src.train.entorno import entorno_entrenamiento, versiones_paquetes
 from src.train.entrenar import _ID_EJECUCION, _escribir_json, _memoria_gpu_max_mb
 from src.train.etapa2.aumentos import DatasetRecortes, transformacion_eval, transformacion_train
-from src.train.etapa2.config import ConfigEtapa2, cargar_config_etapa2
+from src.train.etapa2.config import SELECCIONES, ConfigEtapa2, cargar_config_etapa2
 from src.train.etapa2.datos import (
     PARTICIONES,
     codificar,
@@ -421,9 +426,6 @@ def ejecutar(
     return resumen
 
 
-SELECCIONES = ("mejor_valid", "ultimo")
-
-
 def entrenar_en_carpeta(
     config: ConfigEtapa2,
     datos: dict,
@@ -673,7 +675,12 @@ def crear_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--copiar-a", type=Path, default=None, metavar="DIR",
         help="con --cv-lechuga: carpeta del estado (p. ej. Drive); cada pliegue se copia allí "
-        "al terminar y de allí se reanuda",
+        "al terminar y de allí se reanuda. Con --final: la ejecución se copia allí al terminar",
+    )  # fmt: skip
+    parser.add_argument(
+        "--final", action="store_true",
+        help="modelo final: todas las lechugas propias en train, sin CV ni prueba (sección "
+        "modelo_final del YAML)",
     )  # fmt: skip
     return parser
 
@@ -689,14 +696,22 @@ def main(argv: list[str] | None = None, **inyecciones) -> int:
             flujo.reconfigure(errors="replace")
     args = crear_parser().parse_args(argv)
     try:
+        if args.final and args.cv_lechuga is not None:
+            raise ValueError("--final y --cv-lechuga no se pueden usar juntos")
         config = cargar_config_etapa2(args.config)
-        if args.cv_lechuga is not None:
+        if args.final:
+            from src.train.etapa2.final import ejecutar_final  # importa este módulo
+
+            inyecciones.pop("fabricas", None)  # solo las usa la validación cruzada
+            ejecutar_final(config, args.exp_id, ruta_config=args.config, copiar_a=args.copiar_a,
+                           smoke=args.smoke, raiz=args.raiz, **inyecciones)  # fmt: skip
+        elif args.cv_lechuga is not None:
             from src.train.etapa2.cv_ejecutar import ejecutar_cv  # importa este módulo
 
             ejecutar_cv(config, args.exp_id, k=args.cv_lechuga or None, copiar_a=args.copiar_a,
                         smoke=args.smoke, raiz=args.raiz, **inyecciones)  # fmt: skip
         elif args.copiar_a is not None:
-            raise ValueError("--copiar-a solo vale con --cv-lechuga")
+            raise ValueError("--copiar-a solo vale con --cv-lechuga o con --final")
         else:
             inyecciones.pop("fabricas", None)  # solo las usa la validación cruzada
             ejecutar(config, args.exp_id, smoke=args.smoke, raiz=args.raiz, **inyecciones)

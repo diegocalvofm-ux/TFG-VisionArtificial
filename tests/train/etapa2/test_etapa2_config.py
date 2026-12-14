@@ -296,3 +296,48 @@ def test_el_yaml_cv_del_repositorio_tiene_lo_acordado():
     for campo in ("arquitectura", "resolucion", "dropout", "batch_size", "lr_extractor",
                   "lr_cabezas", "pesos_clase", "aumentos", "semilla"):  # fmt: skip
         assert getattr(config, campo) == getattr(normal, campo), campo
+
+
+# --- v4-01: sección opcional modelo_final -------------------------------------------------
+
+FINAL_VALIDA = {"seleccion": "ultimo", "valid_informativa": True}
+
+
+def test_sin_modelo_final_la_seccion_es_none(escribir_config):
+    config = cargar_config_etapa2(escribir_config())
+    assert config.modelo_final is None
+    # Sin la sección, el diccionario (y la huella de las configs de CV) es el de siempre.
+    assert "modelo_final" not in config.a_diccionario()
+
+
+def test_modelo_final_se_lee_y_vuelve_al_diccionario(escribir_config):
+    config = cargar_config_etapa2(escribir_config({"modelo_final": dict(FINAL_VALIDA)}))
+    assert config.modelo_final.seleccion == "ultimo"
+    assert config.modelo_final.valid_informativa is True
+    assert config.a_diccionario()["modelo_final"] == FINAL_VALIDA
+
+
+@pytest.mark.parametrize("clave", sorted(FINAL_VALIDA))
+def test_modelo_final_sin_una_clave_da_error(escribir_config, clave):
+    seccion = {k: v for k, v in FINAL_VALIDA.items() if k != clave}
+    with pytest.raises(ValueError, match=f"modelo_final.{clave}"):
+        cargar_config_etapa2(escribir_config({"modelo_final": seccion}))
+
+
+def test_modelo_final_con_una_errata_da_error(escribir_config):
+    seccion = {**FINAL_VALIDA, "selecion": "ultimo"}
+    with pytest.raises(ValueError, match="modelo_final.selecion"):
+        cargar_config_etapa2(escribir_config({"modelo_final": seccion}))
+
+
+@pytest.mark.parametrize("clave, valor", [("seleccion", "mejor"), ("seleccion", 1),
+                                          ("valid_informativa", "sí")])  # fmt: skip
+def test_modelo_final_con_un_valor_no_valido_da_error(escribir_config, clave, valor):
+    seccion = {**FINAL_VALIDA, clave: valor}
+    with pytest.raises(ValueError, match=f"modelo_final.{clave}"):
+        cargar_config_etapa2(escribir_config({"modelo_final": seccion}))
+
+
+def test_modelo_final_que_no_es_un_bloque_da_error(escribir_config):
+    with pytest.raises(ValueError, match="modelo_final"):
+        cargar_config_etapa2(escribir_config({"modelo_final": "ultimo"}))

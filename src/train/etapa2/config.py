@@ -51,6 +51,11 @@ _CLAVES_CV = ("k", "metadata", "valid_informativa", "pipeline", "entradas", "smo
               "smoke_tomas")  # fmt: skip
 # Claves opcionales de la sección (v3-05): si faltan, la config de la v2-04 vale igual.
 _CLAVES_CV_OPCIONALES = ("folds_de",)
+# Sección opcional del modelo final (v4-01, ``--final``): todas las lechugas propias en train.
+SECCION_FINAL = "modelo_final"
+_CLAVES_FINAL = ("seleccion", "valid_informativa")
+# Qué pesos son los finales: los de la época con mejor criterio en valid o los de la última.
+SELECCIONES = ("mejor_valid", "ultimo")
 
 
 @dataclass(frozen=True)
@@ -99,6 +104,22 @@ class ConfigValidacionCruzada:
 
 
 @dataclass(frozen=True)
+class ConfigModeloFinal:
+    """Parámetros de ``--final`` (sección ``modelo_final`` del YAML, v4-01).
+
+    Son los dos que en la CV decide cada pliegue: qué época se guarda como pesos finales y si
+    valid se calcula cada época solo para vigilar. Para el modelo final de exp016 son los de
+    exp013: ``ultimo`` y ``true``.
+    """
+
+    seleccion: str  # "ultimo" (la última época) o "mejor_valid"
+    valid_informativa: bool
+
+    def a_diccionario(self) -> dict:
+        return {"seleccion": self.seleccion, "valid_informativa": self.valid_informativa}
+
+
+@dataclass(frozen=True)
 class ConfigEtapa2:
     """Parámetros de un entrenamiento de la etapa 2, ya validados."""
 
@@ -128,6 +149,7 @@ class ConfigEtapa2:
     smoke_recortes_train: int
     smoke_recortes_eval: int
     validacion_cruzada: ConfigValidacionCruzada | None = None  # None = el YAML no la trae
+    modelo_final: ConfigModeloFinal | None = None  # None = el YAML no la trae
 
     def a_diccionario(self) -> dict:
         """La configuración con la misma forma que el YAML (para guardarla con la ejecución)."""
@@ -137,6 +159,9 @@ class ConfigEtapa2:
             reparto = dict(zip(PARTICIONES, self.reparto_propio, strict=True))
         cv = {} if self.validacion_cruzada is None else {
             SECCION_CV: self.validacion_cruzada.a_diccionario()}  # fmt: skip
+        # Solo si existe: así las configs sin ella (la de exp013) conservan su huella.
+        final = {} if self.modelo_final is None else {
+            SECCION_FINAL: self.modelo_final.a_diccionario()}  # fmt: skip
         return {
             "modelo": {
                 "arquitectura": self.arquitectura,
@@ -181,6 +206,7 @@ class ConfigEtapa2:
                 "recortes_eval": self.smoke_recortes_eval,
             },
             **cv,
+            **final,
         }
 
 
@@ -189,7 +215,8 @@ def _comprobar_claves(config: dict) -> None:
     for clave in _CLAVES_RAIZ:
         if clave not in config:
             raise ValueError(f"falta '{clave}' en la configuración")
-    desconocidas = [str(c) for c in config if c not in (*_CLAVES_RAIZ, SECCION_CV)]
+    desconocidas = [str(c) for c in config
+                    if c not in (*_CLAVES_RAIZ, SECCION_CV, SECCION_FINAL)]  # fmt: skip
     for seccion, claves in _ESQUEMA.items():
         datos = config[seccion]
         if not isinstance(datos, dict):
@@ -242,6 +269,29 @@ def _validacion_cruzada(valor) -> ConfigValidacionCruzada | None:
         smoke_tomas=_entero(valor["smoke_tomas"], f"{SECCION_CV}.smoke_tomas", 1),
         folds_de=(None if valor.get("folds_de") is None
                   else _ruta_relativa(valor["folds_de"], f"{SECCION_CV}.folds_de")),
+    )
+
+
+def _modelo_final(valor) -> ConfigModeloFinal | None:
+    """La sección ``modelo_final``, validada; ``None`` si el YAML no la trae.
+
+    En lenguaje llano: como el resto del YAML, falta o sobra una clave = error que la nombra.
+    ``seleccion`` es ``ultimo`` o ``mejor_valid`` y ``valid_informativa`` un booleano.
+    """
+    if valor is None:
+        return None
+    if not isinstance(valor, dict):
+        raise ValueError(f"'{SECCION_FINAL}' debe ser un bloque con claves (llegó {valor!r})")
+    for clave in _CLAVES_FINAL:
+        if clave not in valor:
+            raise ValueError(f"falta '{SECCION_FINAL}.{clave}' en la configuración")
+    sobran = [f"{SECCION_FINAL}.{c}" for c in valor if c not in _CLAVES_FINAL]
+    if sobran:
+        raise ValueError(f"claves desconocidas en la configuración: {', '.join(sobran)}")
+    return ConfigModeloFinal(
+        seleccion=_opcion(valor["seleccion"], f"{SECCION_FINAL}.seleccion", SELECCIONES),
+        valid_informativa=_booleano(valor["valid_informativa"],
+                                    f"{SECCION_FINAL}.valid_informativa"),  # fmt: skip
     )
 
 
@@ -345,4 +395,5 @@ def cargar_config_etapa2(ruta: str | Path) -> ConfigEtapa2:
         smoke_recortes_train=_entero(smoke["recortes_train"], "smoke.recortes_train", 1),
         smoke_recortes_eval=_entero(smoke["recortes_eval"], "smoke.recortes_eval", 1),
         validacion_cruzada=_validacion_cruzada(config.get(SECCION_CV)),
+        modelo_final=_modelo_final(config.get(SECCION_FINAL)),
     )

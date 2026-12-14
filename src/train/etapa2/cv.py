@@ -343,6 +343,10 @@ def _archivos(carpeta: Path) -> dict[str, str]:
     }
 
 
+# Nombre público: lo usa también la copia del modelo final (src/train/etapa2/final.py).
+huellas_carpeta = _archivos
+
+
 def pliegue_hecho(carpeta: Path) -> bool:
     """True solo si el marcador existe, se lee y cada archivo que lista tiene su mismo sha256.
 

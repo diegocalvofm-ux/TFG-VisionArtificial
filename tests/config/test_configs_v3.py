@@ -124,3 +124,45 @@ def test_la_comparacion_v3_usa_las_mismas_carpetas():
     assert comparacion.clasificador == ok.clasificadores["exp013"]
     assert comparacion.revisor_a == ok.clasificadores["revA-dinov2"]
     assert comparacion.revisor_b == ok.revisor_b["revB-dinov2"]
+
+
+# --- v4-01: config del modelo final (exp016) ---------------------------------------------
+
+CV_V3 = "configs/train/etapa2_effb0_cv_v3.yaml"
+FINAL_V3 = "configs/train/etapa2_effb0_final_v3.yaml"
+
+
+def _cambios_permitidos_final(cv_v3: dict) -> dict:
+    """Lo único que puede cambiar entre la config de exp013 y la del modelo final: se quita toda
+    la sección validacion_cruzada (None = falta en la final) y se añade modelo_final, con la
+    selección del checkpoint y la valid informativa de cada pliegue de exp013."""
+    quitadas = {f"validacion_cruzada.{c}": None for c in cv_v3["validacion_cruzada"]}
+    return {**quitadas, "modelo_final.seleccion": "ultimo", "modelo_final.valid_informativa":
+            cv_v3["validacion_cruzada"]["valid_informativa"]}  # fmt: skip
+
+
+def test_la_config_final_solo_quita_la_cv_de_la_de_exp013():
+    cv_v3, final = load_config(RAIZ / CV_V3), load_config(RAIZ / FINAL_V3)
+    assert diferencias(cv_v3, final) == _cambios_permitidos_final(cv_v3)
+
+
+def test_lo_cargado_de_la_final_tambien_coincide_salvo_la_cv():
+    # Lo mismo sobre lo que entiende el código (valores por defecto aplicados, p. ej. folds_de).
+    cv_v3 = cargar_config_etapa2(RAIZ / CV_V3).a_diccionario()
+    final = cargar_config_etapa2(RAIZ / FINAL_V3).a_diccionario()
+    assert diferencias(cv_v3, final) == _cambios_permitidos_final(cv_v3)
+
+
+def test_la_final_valida_y_elige_el_checkpoint_como_cada_pliegue_de_exp013():
+    cv_v3 = cargar_config_etapa2(RAIZ / CV_V3)
+    final = cargar_config_etapa2(RAIZ / FINAL_V3)
+    assert final.validacion_cruzada is None
+    # Cada pliegue de exp013 usa el último punto (seleccion="ultimo" en _hacer_pliegue).
+    assert final.modelo_final.seleccion == "ultimo"
+    assert final.modelo_final.valid_informativa == cv_v3.validacion_cruzada.valid_informativa
+    assert final.reparto_propio is None and final.dataset == DATASET_V3
+
+
+def test_la_config_de_exp013_no_gana_la_seccion_modelo_final():
+    # Si la ganara, su huella cambiaría y exp013 ya no se podría reanudar ni comparar.
+    assert "modelo_final" not in cargar_config_etapa2(RAIZ / CV_V3).a_diccionario()
